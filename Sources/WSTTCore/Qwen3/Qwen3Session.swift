@@ -22,7 +22,7 @@ public final class Qwen3Session: @unchecked Sendable {
     private static let pauseMinimum = 8 * rate
     /// How long live work may wait in the engine queue before it is dropped.
     static let liveLagBudget: TimeInterval = 4
-    private static let partialInterval: TimeInterval = 1.5
+    private static let partialInterval: TimeInterval = 0.75   // 🧑 2026-12-14 commands started ~4 s late: an utterance ends on a repeated partial, so partials come twice as often
 
     private let engine: Task<any Qwen3Engine, Error>
     private let language: String?
