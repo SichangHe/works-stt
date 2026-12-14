@@ -15,7 +15,7 @@ let package = Package(
     dependencies: [
         .package(url: "https://github.com/FluidInference/FluidAudio.git", exact: "0.15.6"),
         .package(url: "https://github.com/Blaizzy/mlx-audio-swift.git", revision: "e0de9e79d69c24a1277982bb3d8fafc4da5ce035"),
-        .package(url: "https://github.com/ml-explore/mlx-swift.git", from: "0.33.0"),
+        .package(url: "https://github.com/ml-explore/mlx-swift.git", exact: "0.33.0"),
     ],
     targets: [
         .target(
