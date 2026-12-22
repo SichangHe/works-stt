@@ -65,6 +65,22 @@ public enum Qwen3Assets {
         return !(names ?? []).isEmpty
     }
 
+    /// Lists the snapshot's files, written once all are downloaded and linked. The revision is pinned, so a later
+    /// load needs no request: one that stalled held loading for over 60 s (2026-12-22).
+    static func manifest(for variant: Qwen3Variant) -> URL {
+        repoDirectory(for: variant).appendingPathComponent("wstt-verified-\(variant.revision)")
+    }
+
+    /// Whether every file listed in `manifest` is in `root`; a link whose blob is gone counts as absent.
+    static func isVerified(manifest: URL, root: URL) -> Bool {
+        guard let text = try? String(contentsOf: manifest, encoding: .utf8) else { return false }
+        return allPresent(text.split(separator: "\n").map(String.init), in: root)
+    }
+
+    static func allPresent(_ paths: [String], in root: URL) -> Bool {
+        !paths.isEmpty && paths.allSatisfy { FileManager.default.fileExists(atPath: root.appendingPathComponent($0).path) }
+    }
+
     private struct Entry: Decodable {
         struct LFS: Decodable { let oid: String }
         let type: String
@@ -79,13 +95,20 @@ public enum Qwen3Assets {
     /// Reuses a cached snapshot or downloads and verifies every runtime file; returns the snapshot directory.
     public static func ensure(_ variant: Qwen3Variant) async throws -> URL {
         let root = directory(for: variant)
+        let manifest = manifest(for: variant)
+        if isVerified(manifest: manifest, root: root) {
+            log("using cached Qwen3-ASR \(variant.rawValue) in \(root.path)")
+            return root
+        }
         let repo = repoDirectory(for: variant)
         let blobs = repo.appendingPathComponent("blobs")
         let listURL = URL(
             string: "https://huggingface.co/api/models/\(variant.repo)/tree/\(variant.revision)?recursive=true")!
         let data: Data
         do {
-            let (body, response) = try await URLSession.shared.data(from: listURL)
+            var request = URLRequest(url: listURL)
+            if isComplete(variant) { request.timeoutInterval = 10 }   // the cache is the fallback
+            let (body, response) = try await URLSession.shared.data(for: request)
             if let http = response as? HTTPURLResponse, http.statusCode != 200 {
                 throw Qwen3AssetError.listing(http.statusCode)
             }
@@ -98,12 +121,14 @@ public enum Qwen3Assets {
         let files = try JSONDecoder().decode([Entry].self, from: data)
             .filter { $0.type == "file" && !skipped.contains($0.path) }
             .sorted { $0.size > $1.size }
+        let paths = files.map(\.path)
         let fm = FileManager.default
         let missing = files.filter { file in
             let size = (try? fm.attributesOfItem(atPath: blobs.appendingPathComponent(file.blob).path))?[.size] as? Int
             return size != file.size
         }
-        if missing.isEmpty && isComplete(variant) {
+        if missing.isEmpty && allPresent(paths, in: root) {
+            try? paths.joined(separator: "\n").write(to: manifest, atomically: true, encoding: .utf8)
             log("using cached Qwen3-ASR \(variant.rawValue) in \(root.path)")
             return root
         }
@@ -135,6 +160,7 @@ public enum Qwen3Assets {
         let refs = repo.appendingPathComponent("refs")
         try fm.createDirectory(at: refs, withIntermediateDirectories: true)
         try variant.revision.write(to: refs.appendingPathComponent("main"), atomically: true, encoding: .utf8)
+        try? paths.joined(separator: "\n").write(to: manifest, atomically: true, encoding: .utf8)
         return root
     }
 
