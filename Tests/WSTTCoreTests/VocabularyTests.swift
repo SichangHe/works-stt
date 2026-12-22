@@ -6,6 +6,7 @@ final class VocabularyTests: XCTestCase {
     func testParseSkipsCommentsAndBlankLines() {
         XCTAssertEqual(Vocabulary.parse("# Rust\nTokio\n\n  work stealing  # scheduler\r\njemalloc\n"), "Tokio, work stealing, jemalloc")
         XCTAssertEqual(Vocabulary.parse("\n# nothing\n"), "")
+        XCTAssertEqual(Vocabulary.parse("C# # language\n"), "C#")
     }
 
     func testParseStopsAtTheLimitOnAWholeEntry() {

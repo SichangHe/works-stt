@@ -1,7 +1,7 @@
 import Foundation
 
 /// Words the speaker is likely to say (names, jargon), given to Qwen3-ASR as the text of its system prompt,
-/// so "Tokio" is not written "Tokyo". One or more words per line in `~/.config/wstt/vocabulary.txt`; `#` starts a comment.
+/// so "Tokio" is not written "Tokyo". One or more words per line in `~/.config/wstt/vocabulary.txt`; `#` at the start of a word starts a comment.
 enum Vocabulary {
     /// Keeps the prompt short: the Core ML decoder has a fixed cache shared with the audio and the transcript.
     static let maxCharacters = 600
@@ -17,7 +17,8 @@ enum Vocabulary {
     static func parse(_ text: String) -> String {
         var result = ""
         for line in text.split(whereSeparator: \.isNewline) {
-            let entry = line.prefix { $0 != "#" }.trimmingCharacters(in: .whitespaces)
+            let words = line.split(whereSeparator: \.isWhitespace).prefix { !$0.hasPrefix("#") }   // "C#" is a word
+            let entry = words.joined(separator: " ")
             if entry.isEmpty { continue }
             let next = result.isEmpty ? entry : result + ", " + entry
             if next.count > maxCharacters { break }

@@ -14,11 +14,14 @@ final class AssetCacheTests: XCTestCase {
         try Data("x".utf8).write(to: root.appendingPathComponent("a"))
         XCTAssertFalse(Qwen3Assets.isVerified(manifest: manifest, root: root), "no manifest")
 
-        try "a\nsub/b".write(to: manifest, atomically: true, encoding: .utf8)
+        try "1 a\n1 sub/b".write(to: manifest, atomically: true, encoding: .utf8)
         XCTAssertFalse(Qwen3Assets.isVerified(manifest: manifest, root: root), "file not linked yet")
 
         try fm.createSymbolicLink(atPath: root.appendingPathComponent("sub/b").path, withDestinationPath: blob.path)
         XCTAssertTrue(Qwen3Assets.isVerified(manifest: manifest, root: root))
+
+        try Data().write(to: blob)
+        XCTAssertFalse(Qwen3Assets.isVerified(manifest: manifest, root: root), "blob truncated")
 
         try fm.removeItem(at: blob)
         XCTAssertFalse(Qwen3Assets.isVerified(manifest: manifest, root: root), "blob deleted")
