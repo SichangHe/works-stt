@@ -79,7 +79,7 @@ public actor DictationService {
             input = .microphone(echoCancellation: false)
         }
         take = try DictationTake(
-            input: input, engine: engine, diarizer: diarizer, language: options.model.language,
+            input: input, engine: engine, diarizer: diarizer, language: options.model.language, dropsLateSpeech: false,
             onPartial: { text in
                 Self.log("partial: \(text)")
                 PartialWindow.update(text)
@@ -178,7 +178,7 @@ public actor DictationService {
             }
             // P: whole partial text; T: unfinished segment; L: finished segments labeled so far; K: keyword heard; S: a segment committed (final, with its index).
             let take = try DictationTake(
-                input: input, engine: engine, diarizer: diarizer, language: request.language,
+                input: input, engine: engine, diarizer: diarizer, language: request.language, dropsLateSpeech: true,
                 onPartial: { connection.send("P", JobText(text: $0)) },
                 onTail: { connection.send("T", JobText(text: $0)) },
                 onPieces: { connection.send("L", $0) },

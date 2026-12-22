@@ -11,7 +11,7 @@ public struct SpeechSegment: Sendable, Equatable {
 }
 
 /// Streaming front end. `append` never waits on inference: it only copies samples and starts
-/// background work. Audio is committed as a segment at a pause (after 8 s) or by 30 s (12 s when live), so the
+/// background work. Audio is committed as a segment at a pause (after 8 s) or by 30 s (20 s when live), so the
 /// work left when recording stops is bounded by one segment regardless of total length.
 /// Live takes never fall behind real time: a segment or partial that waited in the engine's queue longer than
 /// `liveLagBudget` is dropped (its text is empty), so after a backlog (e.g. music decoding slowly) the newest audio
@@ -53,7 +53,7 @@ public final class Qwen3Session: @unchecked Sendable {
         self.language = language
         self.keepAudio = keepAudio
         self.live = live
-        self.maxSegment = (live ? 12 : 30) * Self.rate
+        self.maxSegment = (live ? 20 : 30) * Self.rate   // a cut mid-sentence adds a full stop and changes words (2026-12-22), so pieces are as long as the lag budget allows
         self.onPartial = onPartial
         self.onTail = onTail
         self.onSegment = onSegment
@@ -160,10 +160,12 @@ public final class Qwen3Session: @unchecked Sendable {
         let engine = self.engine
         let language = self.language
         let onSegment = self.onSegment
-        let deadline = live && !final ? Date().addingTimeInterval(Self.liveLagBudget) : nil   // the take's last segment is the newest audio: always kept
+        let droppable = live && !final   // the take's last segment is the newest audio: always kept
         tasks.append(
             Task.detached(priority: .userInitiated) { [weak self] in
-                let decoded = try await engine.value.transcribe(audio, language: language, unlessStaleAt: deadline)
+                let loaded = try await engine.value
+                let deadline = droppable ? Date().addingTimeInterval(Self.liveLagBudget) : nil   // from here, so speech during model loading is not dropped for that wait
+                let decoded = try await loaded.transcribe(audio, language: language, unlessStaleAt: deadline)
                 if decoded == nil {
                     FileHandle.standardError.write(Data(String(format: "live: dropped a %.1f s segment that waited over %.0f s for the engine\n", Double(audio.count) / 16_000, Self.liveLagBudget).utf8))
                 }

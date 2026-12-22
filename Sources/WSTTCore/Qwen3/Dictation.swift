@@ -31,11 +31,14 @@ public final class DictationTake: @unchecked Sendable {
     private let diarization: BackgroundStreamWorker<[Float], [SpeakerSpan]>?
     private let language: String?
 
+    /// `dropsLateSpeech`: for the endless hands-free stream, where hearing the newest command matters more than
+    /// a complete transcript. A hotkey take keeps every word, however late.
     public init(
         input: AudioInput,
         engine: Task<any Qwen3Engine, Error>,
         diarizer: Task<DiarizerModels, Error>?,
         language: String?,
+        dropsLateSpeech: Bool,
         onPartial: (@Sendable (String) -> Void)?,
         onTail: (@Sendable (String) -> Void)? = nil,
         onPieces: (@Sendable ([TranscriptLine]) -> Void)? = nil,
@@ -53,7 +56,7 @@ public final class DictationTake: @unchecked Sendable {
             onSegment = { segment in labelled?(segment); commit(segment) }
         }
         session = Qwen3Session(
-            engine: engine, language: language, keepAudio: diarizer != nil, live: true, onPartial: onPartial,
+            engine: engine, language: language, keepAudio: diarizer != nil, live: dropsLateSpeech, onPartial: onPartial,
             onTail: onTail, onSegment: onSegment)
         var micSamples: AsyncThrowingStream<[Float], Error>?
         var fileBuffers: AsyncThrowingStream<AVAudioPCMBuffer, Error>?
