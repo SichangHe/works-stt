@@ -49,7 +49,7 @@ public actor MLXEngine: Qwen3Engine {
                         Date().timeIntervalSince(started) * 1000, Memory.peakMemory / 1_000_000
                     ).utf8))
         }
-        return output.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return DecoderLoop.strip(output.text.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 }
 

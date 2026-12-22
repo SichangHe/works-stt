@@ -133,7 +133,7 @@ public actor CoreMLEngine: Qwen3Engine {
         } else {
             body = ids[...]
         }
-        return tokenizer.decode(Array(body)).trimmingCharacters(in: .whitespacesAndNewlines)
+        return DecoderLoop.strip(tokenizer.decode(Array(body)).trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     // MARK: encoder
