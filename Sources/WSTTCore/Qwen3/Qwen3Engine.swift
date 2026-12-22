@@ -41,6 +41,8 @@ struct Qwen3Config: Decodable, Sendable {
 @available(macOS 15.0, *)
 public actor CoreMLEngine: Qwen3Engine {
     private static let masked: Float16 = -1e4
+    /// Cache rows kept for the transcript: a long segment is decoded without the vocabulary hint rather than cut short.
+    private static let transcriptRoom = 200
     private static let trace = ProcessInfo.processInfo.environment["WSTT_TRACE"] == "1"
     private let config: Qwen3Config
     private let tokenizer: Qwen3Tokenizer
@@ -220,13 +222,20 @@ public actor CoreMLEngine: Qwen3Engine {
             guard let entry = config.languages[language] else { throw Qwen3Error.unsupportedLanguage(language) }
             forced = entry.ids
         }
-        let length = config.prefix.count + tokenCount + config.suffix.count + forced.count
+        let fixed = config.prefix.count + tokenCount + config.suffix.count + forced.count
+        // The hint is the system message's text: it goes before that message's end token.
+        var prefix = config.prefix
+        let hint = tokenizer.encode(Vocabulary.load())
+        if let end = prefix.firstIndex(of: Qwen3Tokenizer.messageEnd), fixed + hint.count + Self.transcriptRoom < cache {
+            prefix.insert(contentsOf: hint, at: end)
+        }
+        let length = fixed + prefix.count - config.prefix.count
         guard length + 8 < cache else { throw Qwen3Error.promptTooLong(length) }
 
         let embeds = try MLMultiArray(shape: [1, NSNumber(value: length), NSNumber(value: hidden)], dataType: .float16)
         let embedPointer = embeds.dataPointer.assumingMemoryBound(to: Float16.self)
         var row = 0
-        for token in config.prefix {
+        for token in prefix {
             embed(token, into: embedPointer + row * hidden)
             row += 1
         }

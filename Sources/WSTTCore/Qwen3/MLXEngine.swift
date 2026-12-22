@@ -39,7 +39,7 @@ public actor MLXEngine: Qwen3Engine {
         guard samples.count >= 3_200 else { return "" }
         let started = Date()
         let output = model.generate(
-            audio: MLXArray(samples), generationParameters: STTGenerateParameters(language: language))
+            audio: MLXArray(samples), context: Vocabulary.load(), language: language)
         if Self.trace {
             FileHandle.standardError.write(
                 Data(
