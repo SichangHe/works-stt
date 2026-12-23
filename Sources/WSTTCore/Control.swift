@@ -2,7 +2,7 @@ import Darwin
 import Foundation
 
 public enum ControlSocket {
-    /// `~/.config/wstt`: the control socket, the server log, and (later) config files.
+    /// `~/.config/wstt`: the control socket, the server log, `vocabulary.txt`, and `keywords.txt`.
     public static var directory: URL {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/wstt")
     }

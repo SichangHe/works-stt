@@ -126,7 +126,7 @@ public final class Qwen3Session: @unchecked Sendable {
 
     private func nextCut() -> Int? {
         if pending.count >= maxSegment {
-            // Quietest 50 ms frame in the last 8 s of a 30 s window.
+            // Quietest 50 ms frame in the last 8 s of a full `maxSegment` window.
             let frame = Self.rate / 20
             var best = Float.infinity
             var cut = maxSegment
