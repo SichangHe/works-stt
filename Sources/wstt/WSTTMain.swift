@@ -1,4 +1,3 @@
-@preconcurrency import CoreML
 import Foundation
 import WSTTCore
 
