@@ -16,13 +16,14 @@ final class SpeechCheckTests: XCTestCase {
         XCTAssertEqual(run("I'm not sure. Okay.", detected: "").text, "")
     }
 
-    func testShortSpeechKeepsTheForcedLanguage() {
-        XCTAssertEqual(run("Attention.", detected: "二天神。").text, "Attention.")
+    func testSpokenFillerKeepsTheForcedLanguage() {
+        XCTAssertEqual(run("Okay.", detected: "好。").text, "Okay.")
     }
 
-    func testLongTextAndDetectionAreDecodedOnce() {
-        let long = "Why is the ticket closed after the poll is over"
-        XCTAssertTrue(run(long, detected: "") == (long, 1))
+    func testCommandsSpeechAndDetectionAreDecodedOnce() {
+        for text in ["Back.", "Tomato.", "Attention.", "Stop.", "I'm not sure about the poll.", ""] {
+            XCTAssertTrue(run(text, detected: "") == (text, 1), text)
+        }
         XCTAssertTrue(run("unused", detected: "Okay.", language: nil) == ("Okay.", 1))
     }
 }

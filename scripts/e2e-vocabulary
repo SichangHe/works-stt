@@ -106,6 +106,7 @@ for backend in ${BACKENDS:-mlx coreml}; do
                 case $t in *jemalloc*oll*olled* | *exec*host*erus*) fail "$backend: the list was written out" ;; esac
             done
         fi
+        sed -n 's/.*processed in \([0-9.]*\) s.*/\1/p' "$out/errors.txt" | sort -n | awk '{ t[NR] = $1 } END { if (NR) print "median decode time so far: " t[int((NR + 1) / 2)] " s of " NR }' | tee -a "$out/summary.txt"
         invented=0
         has noise && for f in "$out"/wav/n_*.wav; do
             only "$f" || continue

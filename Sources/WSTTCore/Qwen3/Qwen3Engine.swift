@@ -113,8 +113,8 @@ public actor CoreMLEngine: Qwen3Engine {
         let (audio, tokenCount) = try encode(features.values, frames: features.frames)
         let t2 = clock.now
         var steps = 0
-        let text = try SpeechCheck.transcribe(language: language) { hint, language in
-            let ids = try generate(audio: audio, tokenCount: tokenCount, language: language, hint: hint)
+        let text = try SpeechCheck.transcribe(language: language, hint: SpeechCheck.hint(samples: samples.count)) { hint, language in
+            let ids = try generate(audio: audio, tokenCount: tokenCount, language: language, hint: hint, limit: SpeechCheck.tokenLimit(samples: samples.count))
             steps += ids.count
             let body = ids.firstIndex(of: config.asrText).map { ids[($0 + 1)...] } ?? ids[...]
             return DecoderLoop.strip(tokenizer.decode(Array(body)).trimmingCharacters(in: .whitespacesAndNewlines))
@@ -214,7 +214,7 @@ public actor CoreMLEngine: Qwen3Engine {
         return local + bestPart * (config.vocab / config.split)
     }
 
-    private func generate(audio: [Float16], tokenCount: Int, language: String?, hint: String) throws -> [Int] {
+    private func generate(audio: [Float16], tokenCount: Int, language: String?, hint: String, limit: Int) throws -> [Int] {
         let hidden = config.hidden
         let cache = config.max
         var forced: [Int] = []
@@ -293,7 +293,7 @@ public actor CoreMLEngine: Qwen3Engine {
         ])
         var generated: [Int] = []
         var position = length
-        while !config.eos.contains(token), position < cache - 1, generated.count < 600 {
+        while !config.eos.contains(token), position < cache - 1, generated.count < limit {
             try Task.checkCancellation()
             generated.append(token)
             embed(token, into: stepEmbeds.dataPointer.assumingMemoryBound(to: Float16.self))
