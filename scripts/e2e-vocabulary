@@ -3,6 +3,7 @@
 # Edits /etc/hosts and ~/.config/wstt/vocabulary.txt: only for disposable CI machines.
 # usage: scripts/e2e-vocabulary OUT_DIR [BINARY]
 # BACKENDS (mlx coreml) and PARTS (jargon noise unclear long offline) select a share, so parts can run as parallel CI jobs.
+# PASSES (without with) selects runs without or with the list; ONLY is a pattern of file names, e.g. '*_3' (default: all).
 # SPOKEN (e.g. en) sets --language, as the voice web app does; default: detect.
 set -eu
 [ "${CI:-}" = true ] || { echo "CI only" >&2; exit 1; }
@@ -15,6 +16,7 @@ limit() { perl -e 'alarm shift; exec @ARGV' "$@"; }
 note() { printf '%s\n' "$*" | tee -a "$out/summary.txt"; }
 fail() { note "FAIL: $*"; failed=1; }
 failed=0
+only() { case "$(basename "$1" .wav)" in ${ONLY:-*}) ;; *) return 1 ;; esac; }
 has() { case " ${PARTS:-jargon noise unclear long offline} " in *" $1 "*) ;; *) return 1 ;; esac; }
 now() { python3 -I -c 'import time;print(time.time())'; }
 since() { python3 -I -c "import time;print('%.1f' % (time.time() - $1))"; }
@@ -85,7 +87,7 @@ for backend in ${BACKENDS:-mlx coreml}; do
     export WSTT_BACKEND=$backend
     rm -f "$config/vocabulary.txt"
     limit 1500 "$bin" setup >"$out/setup-$backend.txt" 2>&1 || { fail "$backend: setup"; continue; }
-    for pass in without with; do
+    for pass in ${PASSES:-without with}; do
         if [ $pass = with ]; then
             printf '%s\n' Tokio Arc jemalloc poll polled waker wake queued exec 'ghost code' Verus 'work stealing' executor \
                 Claude Codex Haiku Sonnet Opus Zulip nvim Neovim GitHub Anthropic OpenAI TLA+ Exxact Synology AMH M3 >"$config/vocabulary.txt"
@@ -93,6 +95,7 @@ for backend in ${BACKENDS:-mlx coreml}; do
         has jargon && for f in "$out"/wav/s*.wav; do note "$backend $pass hint: $(basename "$f" .wav): $(text "$f")"; done
         if has unclear; then
             for f in "$out"/wav/u*.wav; do
+                only "$f" || continue
                 t=$(text "$f" | tr '\n' ' ')
                 note "$backend $pass hint: $(basename "$f" .wav): $t"
                 case $t in *jemalloc*oll*olled* | *exec*host*erus*) fail "$backend: the list was written out" ;; esac
@@ -100,6 +103,7 @@ for backend in ${BACKENDS:-mlx coreml}; do
         fi
         invented=0
         has noise && for f in "$out"/wav/n_*.wav; do
+            only "$f" || continue
             t=$(text "$f" | tr -d '\n')
             [ -z "$t" ] || { invented=$((invented + 1)); note "$backend $pass hint: $(basename "$f" .wav) INVENTED: $t"; }
         done
