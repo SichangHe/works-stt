@@ -1,5 +1,5 @@
 #!/bin/sh
-# Short feature checks on Apple Silicon macOS using a released or built binary.
+# Speaker diarization check on Apple Silicon macOS using a released or built binary.
 # usage: scripts/e2e-diarize OUT_DIR [BINARY]
 set -eu
 out=$1

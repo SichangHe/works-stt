@@ -196,7 +196,7 @@ final class LiveView: @unchecked Sendable {
         }
     }
 
-    private static let italic ="\u{1B}[3m", bold = "\u{1B}[1m", reset = "\u{1B}[0m"
+    private static let italic = "\u{1B}[3m", bold = "\u{1B}[1m", reset = "\u{1B}[0m"
     private static let colors = ["\u{1B}[34m", "\u{1B}[33m", "\u{1B}[32m", "\u{1B}[35m", "\u{1B}[36m", "\u{1B}[31m"]
 
     private func color(_ speaker: String) -> String {
