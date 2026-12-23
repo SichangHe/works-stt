@@ -9,9 +9,13 @@ on:
       script:
         description: scripts/e2e, scripts/e2e-features, scripts/e2e-kws, scripts/e2e-vocabulary, or scripts/e2e-diarize
         default: scripts/e2e-features
+      build_run:
+        description: ID of a `build` run whose binary to test instead of compiling (saves the build time)
+        default: ''
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   e2e:
@@ -19,11 +23,19 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
+      - if: inputs.build_run != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+          run-id: ${{ inputs.build_run }}
+          github-token: ${{ github.token }}
       - name: run, sampling GPU activity
         run: |
           mkdir -p e2e-out
           sudo powermetrics --samplers gpu_power -i 2000 >e2e-out/powermetrics.txt 2>&1 &
-          ${{ inputs.script }} e2e-out
+          [ -z "${{ inputs.build_run }}" ] || chmod +x dist/wstt
+          ${{ inputs.script }} e2e-out ${{ inputs.build_run != '' && 'dist/wstt' || '' }}
           sudo pkill powermetrics || true
           sw_vers
           grep -m3 'mlx device' e2e-out/*.err || true
