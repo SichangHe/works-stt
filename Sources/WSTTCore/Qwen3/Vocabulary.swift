@@ -34,7 +34,8 @@ enum Vocabulary {
         return echoes(hint, in: text) ? try decode("") : text
     }
 
-    /// Whether `text` has three neighbouring entries of `hint` in its order, or is nothing but two or more of them.
+    /// Whether `text` has three neighbouring entries of `hint` in its order, or is nothing but one or two of them
+    /// ("Huh?" came out as "Haiku.").
     /// A false alarm only costs the hint for that segment.
     static func echoes(_ hint: String, in text: String) -> Bool {
         func words(_ text: some StringProtocol) -> [String] {
@@ -47,6 +48,7 @@ enum Vocabulary {
         }
         return entries.indices.contains { first in
             if first + 3 <= entries.count, contains(entries[first..<(first + 3)].flatMap { $0 }) { return true }
+            if heard == entries[first] { return true }
             return first + 2 <= entries.count && heard == entries[first] + entries[first + 1]
         }
     }
