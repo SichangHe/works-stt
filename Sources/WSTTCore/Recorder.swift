@@ -185,7 +185,6 @@ public enum RecorderError: Error, LocalizedError {
     case microphonePermissionDenied(String)
     case captureOverrun
     case diarizationOverrun
-    case diarizationStopped
     case noInput(String)
 
     public var errorDescription: String? {
@@ -202,8 +201,6 @@ public enum RecorderError: Error, LocalizedError {
             "audio inference fell behind the bounded capture queue; use a faster compute policy or close competing workloads"
         case .diarizationOverrun:
             "live diarization fell more than 20 seconds behind; retry without --diarize or close competing workloads"
-        case .diarizationStopped:
-            "live diarization stopped before all audio was accepted"
         case .noInput(let detail):
             "no microphone input: \(detail)"
         }
@@ -212,14 +209,12 @@ public enum RecorderError: Error, LocalizedError {
 
 public final class InterruptWaiter: @unchecked Sendable {
     private let events: AsyncStream<Void>
-    private let continuation: AsyncStream<Void>.Continuation
     private let source: DispatchSourceSignal
 
     public init() {
         signal(SIGINT, SIG_IGN)
         let pair = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         events = pair.stream
-        continuation = pair.continuation
         let source = DispatchSource.makeSignalSource(signal: SIGINT, queue: .global())
         source.setEventHandler {
             pair.continuation.yield(())
@@ -232,12 +227,6 @@ public final class InterruptWaiter: @unchecked Sendable {
 
     public func wait() async {
         for await _ in events { return }
-    }
-
-    public func trigger() {
-        continuation.yield(())
-        continuation.finish()
-        source.cancel()
     }
 }
 
