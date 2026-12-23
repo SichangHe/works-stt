@@ -3,6 +3,7 @@
 # Edits /etc/hosts and ~/.config/wstt/vocabulary.txt: only for disposable CI machines.
 # usage: scripts/e2e-vocabulary OUT_DIR [BINARY]
 # BACKENDS (mlx coreml) and PARTS (jargon noise unclear long offline) select a share, so parts can run as parallel CI jobs.
+# SPOKEN (e.g. en) sets --language, as the voice web app does; default: detect.
 set -eu
 [ "${CI:-}" = true ] || { echo "CI only" >&2; exit 1; }
 mkdir -p "$1"
@@ -79,7 +80,7 @@ for path in sorted(glob.glob(f"{sys.argv[1]}/../u*.wav")):
 PY
 python3 -I scripts/wavtool.py prefix $speech.wav $speech.tsv 120 "$out/wav/long.wav" "$out/long.ref" >/dev/null
 
-text() { limit 900 "$bin" transcribe "$1" --no-clipboard 2>>"$out/errors.txt" || echo "[exit $?]"; }
+text() { limit 900 "$bin" transcribe "$1" --no-clipboard ${SPOKEN:+--language "$SPOKEN"} 2>>"$out/errors.txt" || echo "[exit $?]"; }
 for backend in ${BACKENDS:-mlx coreml}; do
     export WSTT_BACKEND=$backend
     rm -f "$config/vocabulary.txt"
@@ -87,7 +88,7 @@ for backend in ${BACKENDS:-mlx coreml}; do
     for pass in without with; do
         if [ $pass = with ]; then
             printf '%s\n' Tokio Arc jemalloc poll polled waker wake queued exec 'ghost code' Verus 'work stealing' executor \
-                potato tomato tornado attention >"$config/vocabulary.txt"
+                Claude Codex Haiku Sonnet Opus Zulip nvim Neovim GitHub Anthropic OpenAI TLA+ Exxact Synology AMH M3 >"$config/vocabulary.txt"
         fi
         has jargon && for f in "$out"/wav/s*.wav; do note "$backend $pass hint: $(basename "$f" .wav): $(text "$f")"; done
         if has unclear; then
