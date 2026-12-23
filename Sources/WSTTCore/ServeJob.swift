@@ -2,8 +2,9 @@ import Foundation
 
 /// `transcribe` and `record` run inside `serve`, so every wstt command shares one copy of the models.
 /// Protocol on the control socket: the client sends `JOB {request json}\n`; the server answers with lines
-/// `P {"text":…}` (live partial), `K {"word":…,"seconds":…}` (keyword heard, `record`), then one `D {result json}` or `E {"text":…}`. For `record`, the client
-/// sends one byte (or closes) to stop.
+/// `P {"text":…}` (live partial), `T {"text":…}` (unfinished segment), `L [lines]` (finished segments labeled so far),
+/// `K {"word":…,"seconds":…}` (keyword heard), `S {"index":…,"start":…,"text":…}` (segment committed), all for `record`,
+/// then one `D {result json}` or `E {"text":…}`. For `record`, the client sends one byte (or closes) to stop.
 public struct JobRequest: Codable, Sendable {
     public enum Kind: String, Codable, Sendable { case transcribe, record }
     public var kind: Kind

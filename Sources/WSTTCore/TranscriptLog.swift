@@ -1,6 +1,6 @@
 import Foundation
 
-/// Every take `serve` has transcribed since it started, plus what was copied from each.
+/// Every take of one live `wstt transcribe` session, plus what was copied from each.
 /// A piece is one transcribed stretch of audio with its speaker ("" = no diarization).
 /// Each take has a copy mark, a time: pieces that end at or before it were copied already.
 /// Piece boundaries are segment boundaries (or finer, after speaker splitting), so a mark set on live
