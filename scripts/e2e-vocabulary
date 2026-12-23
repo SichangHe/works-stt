@@ -36,6 +36,11 @@ The executor uses work stealing, and the task is already queued.
 In Verus, the ghost code is erased and the exec code stays.
 After the wake event the future gets polled again.
 We visited Tokyo, killed some time at an art museum, and walked to the pole.
+I wrote the TLA plus spec and shared the paper on Overleaf.
+Opus and Haiku both read the Verus proof, and Codex checked it.
+The virus spread at the exact time the cloud service was pulled.
+He was awake, so he pulled the art off the wall and took a poll.
+The arc of the bridge is a work of steel, and the code is on the wall.
 TEXT
 # unclear voice sounds: on one like these the model wrote out the whole list (2026-12-23)
 i=0
@@ -90,9 +95,9 @@ for backend in ${BACKENDS:-mlx coreml}; do
     for pass in ${PASSES:-without with}; do
         if [ $pass = with ]; then
             printf '%s\n' Tokio Arc jemalloc poll polled waker wake queued exec 'ghost code' Verus 'work stealing' executor \
-                Claude Codex Haiku Sonnet Opus Zulip nvim Neovim GitHub Anthropic OpenAI TLA+ Exxact Synology AMH M3 >"$config/vocabulary.txt"
+                Claude Codex Haiku Sonnet Opus Zulip nvim Neovim GitHub Anthropic OpenAI TLA+ Exxact Synology AMH M3 Overleaf >"$config/vocabulary.txt"
         fi
-        has jargon && for f in "$out"/wav/s*.wav; do note "$backend $pass hint: $(basename "$f" .wav): $(text "$f")"; done
+        has jargon && for f in "$out"/wav/s*.wav; do only "$f" || continue; note "$backend $pass hint: $(basename "$f" .wav): $(text "$f")"; done
         if has unclear; then
             for f in "$out"/wav/u*.wav; do
                 only "$f" || continue
