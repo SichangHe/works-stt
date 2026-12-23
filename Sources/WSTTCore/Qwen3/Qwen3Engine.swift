@@ -113,7 +113,7 @@ public actor CoreMLEngine: Qwen3Engine {
         let (audio, tokenCount) = try encode(features.values, frames: features.frames)
         let t2 = clock.now
         var steps = 0
-        let text = try Vocabulary.transcribe { hint in
+        let text = try SpeechCheck.transcribe(language: language) { hint, language in
             let ids = try generate(audio: audio, tokenCount: tokenCount, language: language, hint: hint)
             steps += ids.count
             let body = ids.firstIndex(of: config.asrText).map { ids[($0 + 1)...] } ?? ids[...]

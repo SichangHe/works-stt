@@ -37,7 +37,7 @@ We visited Tokyo, killed some time at an art museum, and walked to the pole.
 TEXT
 # unclear voice sounds: on one like these the model wrote out the whole list (2026-12-23)
 i=0
-for word in Oh Ah Mm Uh Hmm Potato; do
+for word in Oh Ah Mm Uh Hmm Potato Tomato Attention Yes Back Stop; do
     i=$((i + 1))
     say -v Samantha -o "$out/u$i.wav" --data-format=LEI16@16000 "$word"
 done
@@ -74,7 +74,7 @@ for path in sorted(glob.glob(f"{sys.argv[1]}/../u*.wav")):
     pad = [0] * 16000
     slow = [xs[i // 3] for i in range(3 * len(xs))]
     hiss = pink(len(slow) + 32000)
-    for kind, ys in (("reversed", xs[::-1]), ("slow", slow), ("quiet", [x * .03 for x in xs])):
+    for kind, ys in (("plain", xs), ("half", [x * .3 for x in xs]), ("reversed", xs[::-1]), ("slow", slow), ("quiet", [x * .03 for x in xs])):
         ys = pad + ys + pad
         save(f"{name}_{kind}", [y + h * .002 for y, h in zip(ys, hiss)])
 PY
