@@ -16,6 +16,16 @@ final class SpeechCheckTests: XCTestCase {
         XCTAssertEqual(run("I'm not sure. Okay.", detected: "").text, "")
     }
 
+    func testEchoOfTheHintOnNoiseIsDropped() {
+        let hint = "Tokio, Arc, jemalloc, poll"
+        for (detected, expected) in [("", ""), ("嗯。", "Restart it.")] {
+            let text = SpeechCheck.transcribe(language: "en", hint: hint) { given, language in
+                language == nil ? detected : given.isEmpty ? "Restart it." : hint
+            }
+            XCTAssertEqual(text, expected)
+        }
+    }
+
     func testSpokenFillerKeepsTheForcedLanguage() {
         XCTAssertEqual(run("Okay.", detected: "好。").text, "Okay.")
     }

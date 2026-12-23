@@ -27,13 +27,6 @@ enum Vocabulary {
         return result
     }
 
-    /// `decode(hint)`, or `decode("")` when that text repeats the hint: on a sound that is not speech the model
-    /// can write out the list it was given (a 4 s clip gave all 24 entries, 2026-12-23).
-    static func transcribe(hint: String, decode: (String) throws -> String) rethrows -> String {
-        let text = try decode(hint)
-        return echoes(hint, in: text) ? try decode("") : text
-    }
-
     /// Whether `text` has three neighbouring entries of `hint` in its order, or is nothing but one or two of them
     /// ("Huh?" came out as "Haiku.").
     /// A false alarm only costs the hint for that segment.

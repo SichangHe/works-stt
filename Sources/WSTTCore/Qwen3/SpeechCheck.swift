@@ -7,7 +7,7 @@ enum SpeechCheck {
     /// checking every short text doubled the time of a spoken command (0.46 s to 0.91 s on an M1).
     static let fillers: Set<String> = [
         "okay", "ok", "oh", "ah", "uh", "um", "hmm", "mm", "huh", "the", "a", "i", "i'm", "not", "sure", "so", "and", "you",
-        "yeah", "well", "thank", "thanks", "bye",
+        "yeah", "well", "thank", "thanks", "bye", "sorry",
     ]
     /// Shorter audio is mostly a spoken command: the vocabulary list would slow it (by 0.25 s) and help little.
     static let hintMinimumSamples = 40_000
@@ -23,12 +23,17 @@ enum SpeechCheck {
         return !words.isEmpty && words.allSatisfy { fillers.contains(String($0)) }
     }
 
-    /// `decode(hint, language)`, made empty when the text is only fillers and the model hears no speech without `language`.
+    /// `decode(hint, language)`. On a sound that is not speech the model can write out the hint it was given (a 4 s clip
+    /// gave all 24 entries, 2026-12-23), or fillers. After either, the text is empty when the model hears no speech
+    /// without `language`; decoding again with it at once turned such echoes into "I'm sorry." (4 of 20 noise clips).
     static func transcribe(
         language: String?, hint: String, decode: (_ hint: String, _ language: String?) throws -> String
     ) rethrows -> String {
-        let text = try Vocabulary.transcribe(hint: hint) { try decode($0, language) }
-        guard language != nil, isFiller(text) else { return text }
-        return try decode("", nil).isEmpty ? "" : text
+        let text = try decode(hint, language)
+        let echoed = Vocabulary.echoes(hint, in: text)
+        guard echoed || (language != nil && isFiller(text)) else { return text }
+        let detected = try decode("", nil)
+        if detected.isEmpty || (echoed && language == nil) { return detected }
+        return echoed ? try decode("", language) : text
     }
 }
