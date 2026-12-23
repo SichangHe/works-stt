@@ -275,36 +275,6 @@ final class AudioFileBufferReader: @unchecked Sendable {
     }
 }
 
-private final class LiveDiarizationWorker: @unchecked Sendable {
-    private let worker: BackgroundStreamWorker<[Float], [SpeakerSpan]>
-
-    init(models: DiarizerModels) {
-        worker = BackgroundStreamWorker(
-            capacity: 2,
-            overflowError: RecorderError.diarizationOverrun
-        ) { stream in
-            let diarizer = IncrementalDiarizer(models: models)
-            for try await chunk in stream { try diarizer.process(chunk) }
-            return diarizer.spans
-        }
-    }
-
-    func send(_ chunk: [Float]) throws {
-        switch worker.send(chunk) {
-        case .enqueued:
-            return
-        case .dropped:
-            throw RecorderError.diarizationOverrun
-        case .terminated:
-            throw RecorderError.diarizationStopped
-        }
-    }
-
-    func finish() async throws -> [SpeakerSpan] {
-        try await worker.finish()
-    }
-}
-
 struct DiarizationChunker {
     private static let sampleRate = 16_000
     private static let chunkSamples = sampleRate * 10
