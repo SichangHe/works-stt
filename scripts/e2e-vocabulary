@@ -2,6 +2,7 @@
 # Vocabulary hint, invented words, complete long speech, and offline model load, on both engines.
 # Edits /etc/hosts and ~/.config/wstt/vocabulary.txt: only for disposable CI machines.
 # usage: scripts/e2e-vocabulary OUT_DIR [BINARY]
+# BACKENDS (mlx coreml) and PARTS (jargon noise unclear long offline) select a share, so parts can run as parallel CI jobs.
 set -eu
 [ "${CI:-}" = true ] || { echo "CI only" >&2; exit 1; }
 mkdir -p "$1"
@@ -13,6 +14,7 @@ limit() { perl -e 'alarm shift; exec @ARGV' "$@"; }
 note() { printf '%s\n' "$*" | tee -a "$out/summary.txt"; }
 fail() { note "FAIL: $*"; failed=1; }
 failed=0
+has() { case " ${PARTS:-jargon noise unclear long offline} " in *" $1 "*) ;; *) return 1 ;; esac; }
 now() { python3 -I -c 'import time;print(time.time())'; }
 since() { python3 -I -c "import time;print('%.1f' % (time.time() - $1))"; }
 [ -n "${2:-}" ] || scripts/build dist
@@ -32,6 +34,12 @@ In Verus, the ghost code is erased and the exec code stays.
 After the wake event the future gets polled again.
 We visited Tokyo, killed some time at an art museum, and walked to the pole.
 TEXT
+# unclear voice sounds: on one like these the model wrote out the whole list (2026-12-23)
+i=0
+for word in Oh Ah Mm Uh Hmm Potato; do
+    i=$((i + 1))
+    say -v Samantha -o "$out/u$i.wav" --data-format=LEI16@16000 "$word"
+done
 python3 -I - "$out/wav" <<'PY'
 import math, random, struct, sys, wave
 random.seed(1)
@@ -57,6 +65,17 @@ for s in (1, 3, 10):
     # breath: noise that swells and fades every 2 s; thumps: a 90 Hz decaying burst every 0.7 s
     save(f"n_breath_{s}", [x * math.sin(math.pi * (i / 32000 % 1)) ** 2 for i, x in enumerate(scale(pink(n), .03))])
     save(f"n_thump_{s}", [.5 * math.sin(2 * math.pi * 90 * t) * math.exp(-t * 25) for t in ((i % 11200) / 16000 for i in range(n))])
+import array, glob, os
+for path in sorted(glob.glob(f"{sys.argv[1]}/../u*.wav")):
+    with wave.open(path) as w:
+        xs = [x / 32768 for x in array.array("h", w.readframes(w.getnframes()))]
+    name = os.path.basename(path)[:-4]
+    pad = [0] * 16000
+    slow = [xs[i // 3] for i in range(3 * len(xs))]
+    hiss = pink(len(slow) + 32000)
+    for kind, ys in (("reversed", xs[::-1]), ("slow", slow), ("quiet", [x * .03 for x in xs])):
+        ys = pad + ys + pad
+        save(f"{name}_{kind}", [y + h * .002 for y, h in zip(ys, hiss)])
 PY
 python3 -I scripts/wavtool.py prefix $speech.wav $speech.tsv 120 "$out/wav/long.wav" "$out/long.ref" >/dev/null
 
@@ -70,18 +89,27 @@ for backend in ${BACKENDS:-mlx coreml}; do
             printf '%s\n' Tokio Arc jemalloc poll polled waker wake queued exec 'ghost code' Verus 'work stealing' executor \
                 potato tomato tornado attention >"$config/vocabulary.txt"
         fi
-        for f in "$out"/wav/s*.wav; do note "$backend $pass hint: $(basename "$f" .wav): $(text "$f")"; done
+        has jargon && for f in "$out"/wav/s*.wav; do note "$backend $pass hint: $(basename "$f" .wav): $(text "$f")"; done
+        if has unclear; then
+            for f in "$out"/wav/u*.wav; do
+                t=$(text "$f" | tr '\n' ' ')
+                note "$backend $pass hint: $(basename "$f" .wav): $t"
+                case $t in *jemalloc*oll*olled* | *exec*host*erus*) fail "$backend: the list was written out" ;; esac
+            done
+        fi
         invented=0
-        for f in "$out"/wav/n_*.wav; do
+        has noise && for f in "$out"/wav/n_*.wav; do
             t=$(text "$f" | tr -d '\n')
             [ -z "$t" ] || { invented=$((invented + 1)); note "$backend $pass hint: $(basename "$f" .wav) INVENTED: $t"; }
         done
         note "$backend $pass hint: noise files with text: $invented"
         [ $invented = 0 ] || [ $pass = without ] || fail "$backend: text from noise with the hint"
+        has long || continue
         text "$out/wav/long.wav" >"$out/long-$backend-$pass.txt"
         note "$backend $pass hint: 120 s of speech WER $(python3 -I scripts/wavtool.py wer "$out/long.ref" "$out/long-$backend-$pass.txt") %"
     done
     "$bin" quit >/dev/null 2>&1 || true
+    has offline || continue
     # An address nothing answers at: requests stall instead of failing at once.
     echo '10.255.255.1 huggingface.co' | sudo tee -a /etc/hosts >/dev/null
     sudo dscacheutil -flushcache; sudo killall -HUP mDNSResponder || true

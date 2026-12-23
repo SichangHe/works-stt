@@ -27,4 +27,15 @@ final class VocabularyTests: XCTestCase {
         XCTAssertEqual(tokenizer.decode(tokenizer.encode("Tokio, Arc")), "Tokio, Arc")
         XCTAssertEqual(tokenizer.encode(""), [])
     }
+
+    func testEchoOfTheHintIsDecodedAgainWithoutIt() {
+        let hint = "Tokio, Arc, jemalloc, poll, polled, ghost code, Verus"
+        for echo in ["Tokio, Arc, jemalloc, poll, polled, ghost code, Verus.", "Okay. Arc, jemalloc, poll", "Ghost code, Verus."] {
+            XCTAssertEqual(Vocabulary.transcribe(hint: hint) { $0.isEmpty ? "plain" : echo }, "plain", echo)
+        }
+        for speech in ["", "Tokio.", "ghost code", "Tokio polls the Arc.", "In Verus, the ghost code is erased.", "We use Tokio, Arc and jemalloc."] {
+            XCTAssertEqual(Vocabulary.transcribe(hint: hint) { $0.isEmpty ? "plain" : speech }, speech, speech)
+        }
+        XCTAssertFalse(Vocabulary.echoes("", in: "anything"))
+    }
 }

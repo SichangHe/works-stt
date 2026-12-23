@@ -26,4 +26,28 @@ enum Vocabulary {
         }
         return result
     }
+
+    /// `decode(hint)`, or `decode("")` when that text repeats the hint: on a sound that is not speech the model
+    /// can write out the list it was given (a 4 s clip gave all 24 entries, 2026-12-23).
+    static func transcribe(hint: String = load(), decode: (String) throws -> String) rethrows -> String {
+        let text = try decode(hint)
+        return echoes(hint, in: text) ? try decode("") : text
+    }
+
+    /// Whether `text` has three neighbouring entries of `hint` in its order, or is nothing but two or more of them.
+    /// A false alarm only costs the hint for that segment.
+    static func echoes(_ hint: String, in text: String) -> Bool {
+        func words(_ text: some StringProtocol) -> [String] {
+            text.lowercased().split { !($0.isLetter || $0.isNumber) }.map(String.init)
+        }
+        let entries = hint.components(separatedBy: ", ").map { words($0) }.filter { !$0.isEmpty }
+        let heard = words(text)
+        func contains(_ run: [String]) -> Bool {
+            run.count <= heard.count && (0...(heard.count - run.count)).contains { heard[$0..<($0 + run.count)].elementsEqual(run) }
+        }
+        return entries.indices.contains { first in
+            if first + 3 <= entries.count, contains(entries[first..<(first + 3)].flatMap { $0 }) { return true }
+            return first + 2 <= entries.count && heard == entries[first] + entries[first + 1]
+        }
+    }
 }

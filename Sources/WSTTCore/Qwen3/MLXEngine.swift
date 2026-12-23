@@ -38,8 +38,12 @@ public actor MLXEngine: Qwen3Engine {
     public func transcribe(_ samples: [Float], language: String?) throws -> String {
         guard samples.count >= 3_200 else { return "" }
         let started = Date()
-        let output = model.generate(
-            audio: MLXArray(samples), context: Vocabulary.load(), language: language)
+        let audio = MLXArray(samples)
+        let text = Vocabulary.transcribe { hint in
+            DecoderLoop.strip(
+                model.generate(audio: audio, context: hint, language: language).text
+                    .trimmingCharacters(in: .whitespacesAndNewlines))
+        }
         if Self.trace {
             FileHandle.standardError.write(
                 Data(
@@ -49,7 +53,7 @@ public actor MLXEngine: Qwen3Engine {
                         Date().timeIntervalSince(started) * 1000, Memory.peakMemory / 1_000_000
                     ).utf8))
         }
-        return DecoderLoop.strip(output.text.trimmingCharacters(in: .whitespacesAndNewlines))
+        return text
     }
 }
 

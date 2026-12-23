@@ -112,7 +112,13 @@ public actor CoreMLEngine: Qwen3Engine {
         let t1 = clock.now
         let (audio, tokenCount) = try encode(features.values, frames: features.frames)
         let t2 = clock.now
-        let ids = try generate(audio: audio, tokenCount: tokenCount, language: language)
+        var steps = 0
+        let text = try Vocabulary.transcribe { hint in
+            let ids = try generate(audio: audio, tokenCount: tokenCount, language: language, hint: hint)
+            steps += ids.count
+            let body = ids.firstIndex(of: config.asrText).map { ids[($0 + 1)...] } ?? ids[...]
+            return DecoderLoop.strip(tokenizer.decode(Array(body)).trimmingCharacters(in: .whitespacesAndNewlines))
+        }
         if Self.trace {
             let t3 = clock.now
             func ms(_ d: Duration) -> Double {
@@ -123,17 +129,11 @@ public actor CoreMLEngine: Qwen3Engine {
                     String(
                         format: "trace: audio %.1fs mel %.0f ms encode %.0f ms (%d windows) decode %.0f ms (%d tokens, %.1f ms/token)\n",
                         Double(samples.count) / 16_000, ms(t1 - t0), ms(t2 - t1),
-                        (features.frames + 799) / 800, ms(t3 - t2), ids.count,
-                        ms(t3 - t2) / Double(max(1, ids.count))
+                        (features.frames + 799) / 800, ms(t3 - t2), steps,
+                        ms(t3 - t2) / Double(max(1, steps))
                     ).utf8))
         }
-        let body: ArraySlice<Int>
-        if let marker = ids.firstIndex(of: config.asrText) {
-            body = ids[(marker + 1)...]
-        } else {
-            body = ids[...]
-        }
-        return DecoderLoop.strip(tokenizer.decode(Array(body)).trimmingCharacters(in: .whitespacesAndNewlines))
+        return text
     }
 
     // MARK: encoder
@@ -214,7 +214,7 @@ public actor CoreMLEngine: Qwen3Engine {
         return local + bestPart * (config.vocab / config.split)
     }
 
-    private func generate(audio: [Float16], tokenCount: Int, language: String?) throws -> [Int] {
+    private func generate(audio: [Float16], tokenCount: Int, language: String?, hint: String) throws -> [Int] {
         let hidden = config.hidden
         let cache = config.max
         var forced: [Int] = []
@@ -225,7 +225,7 @@ public actor CoreMLEngine: Qwen3Engine {
         let fixed = config.prefix.count + tokenCount + config.suffix.count + forced.count
         // The hint is the system message's text: it goes before that message's end token.
         var prefix = config.prefix
-        let hint = tokenizer.encode(Vocabulary.load())
+        let hint = tokenizer.encode(hint)
         if let end = prefix.firstIndex(of: Qwen3Tokenizer.messageEnd), fixed + hint.count + Self.transcriptRoom < cache {
             prefix.insert(contentsOf: hint, at: end)
         }
