@@ -7,7 +7,6 @@ import Foundation
 /// pieces still falls on a boundary once the take's final pieces replace them.
 public struct TranscriptLog: Equatable, Sendable {
     public struct Take: Equatable, Sendable {
-        public var started: Date
         public var pieces: [TranscriptLine] = []
         /// Text of the unfinished segment while recording; nil once recording stopped.
         public var tail: String?
@@ -20,8 +19,8 @@ public struct TranscriptLog: Equatable, Sendable {
     public init() {}
 
     @discardableResult
-    public mutating func beginTake(at date: Date = Date()) -> Int {
-        takes.append(Take(started: date, tail: ""))
+    public mutating func beginTake() -> Int {
+        takes.append(Take(tail: ""))
         return takes.count - 1
     }
 

@@ -1,6 +1,6 @@
 import Foundation
 
-public enum ComputePolicy: String, CaseIterable, Sendable {
+public enum ComputePolicy: String, Sendable {
     case ane
     case gpu
     case cpu
@@ -63,7 +63,7 @@ public struct ServeOptions: Equatable, Sendable {
     }
 }
 
-public enum ControlVerb: String, CaseIterable, Sendable {
+public enum ControlVerb: String, Sendable {
     case toggle, start, stop, status, quit
 
 }
