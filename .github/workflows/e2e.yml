@@ -19,6 +19,7 @@ permissions:
 
 jobs:
   e2e:
+    # 🧑 "Mac app builds on a current Mac toolchain and transcribes with separated speakers"
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 90
     steps:
