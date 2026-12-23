@@ -102,7 +102,7 @@ for backend in ${BACKENDS:-mlx coreml}; do
             t=$(text "$f" | tr -d '\n')
             [ -z "$t" ] || { invented=$((invented + 1)); note "$backend $pass hint: $(basename "$f" .wav) INVENTED: $t"; }
         done
-        note "$backend $pass hint: noise files with text: $invented"
+        ! has noise || note "$backend $pass hint: noise files with text: $invented"
         [ $invented = 0 ] || [ $pass = without ] || fail "$backend: text from noise with the hint"
         has long || continue
         text "$out/wav/long.wav" >"$out/long-$backend-$pass.txt"
