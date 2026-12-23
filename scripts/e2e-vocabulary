@@ -107,13 +107,15 @@ for backend in ${BACKENDS:-mlx coreml}; do
             done
         fi
         sed -n 's/.*processed in \([0-9.]*\) s.*/\1/p' "$out/errors.txt" | sort -n | awk '{ t[NR] = $1 } END { if (NR) print "median decode time so far: " t[int((NR + 1) / 2)] " s of " NR }' | tee -a "$out/summary.txt"
-        invented=0
+        invented=0 tested=0
         has noise && for f in "$out"/wav/n_*.wav; do
             only "$f" || continue
+            tested=$((tested + 1))
             t=$(text "$f" | tr -d '\n')
             [ -z "$t" ] || { invented=$((invented + 1)); note "$backend $pass hint: $(basename "$f" .wav) INVENTED: $t"; }
         done
-        ! has noise || note "$backend $pass hint: noise files with text: $invented"
+        ! has noise || note "$backend $pass hint: noise files with text: $invented of $tested"
+        ! has noise || [ $tested -gt 0 ] || fail "$backend: no noise file matched ONLY"
         [ $invented = 0 ] || [ $pass = without ] || fail "$backend: text from noise with the hint"
         has long || continue
         text "$out/wav/long.wav" >"$out/long-$backend-$pass.txt"
