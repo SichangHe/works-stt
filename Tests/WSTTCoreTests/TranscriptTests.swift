@@ -1,47 +1,28 @@
-import FluidAudio
 import WSTTCore
 import XCTest
 
 final class TranscriptTests: XCTestCase {
-    func testWordsAreGroupedByDiarizedSpeaker() {
-        let tokens = [
-            TokenTiming(token: "▁Hello", tokenId: 1, startTime: 0, endTime: 0.4, confidence: 1),
-            TokenTiming(token: "▁there", tokenId: 2, startTime: 0.5, endTime: 0.9, confidence: 1),
-            TokenTiming(token: "▁General", tokenId: 3, startTime: 1.2, endTime: 1.6, confidence: 1),
-            TokenTiming(token: "▁Kenobi", tokenId: 4, startTime: 1.7, endTime: 2.1, confidence: 1),
-        ]
-        let spans = [
-            SpeakerSpan(speaker: "S1", startSeconds: 0, endSeconds: 1, quality: 0.8),
-            SpeakerSpan(speaker: "S2", startSeconds: 1.1, endSeconds: 2.5, quality: 0.9),
-        ]
-        let result = TranscriptAssembler.assemble(
-            text: "Hello there General Kenobi",
-            tokenTimings: tokens,
-            speakerSpans: spans
-        )
-        XCTAssertEqual(result.lines.map(\.speaker), ["S1", "S2"])
-        XCTAssertEqual(result.lines.map(\.text), ["Hello there", "General Kenobi"])
-        XCTAssertTrue(result.rendered.contains("S1: Hello there"))
+    private func document(_ pieces: [(speaker: String, text: String)]) -> TranscriptDocument {
+        let lines = pieces.enumerated().map {
+            TranscriptLine(
+                speaker: $0.element.speaker, startSeconds: Double($0.offset), endSeconds: Double($0.offset + 1),
+                text: $0.element.text)
+        }
+        return TranscriptDocument(text: "unused", lines: lines)
     }
 
-    func testNoTimingsPreservesPlainTranscript() {
-        let result = TranscriptAssembler.assemble(
-            text: "plain text",
-            tokenTimings: [],
-            speakerSpans: []
-        )
-        XCTAssertEqual(result.rendered, "plain text")
+    func testSeveralSpeakersGiveOneNamedLinePerTurn() {
+        let result = document([("1", "Hello"), ("1", "there"), ("2", "General"), ("2", "Kenobi")])
+        XCTAssertEqual(result.rendered, "Speaker 1: Hello there\nSpeaker 2: General Kenobi")
     }
 
-    func testWordInSpeakerGapIsUnknown() {
-        let token = TokenTiming(
-            token: "▁gap", tokenId: 1, startTime: 2, endTime: 2.2, confidence: 1)
-        let spans = [
-            SpeakerSpan(speaker: "S1", startSeconds: 0, endSeconds: 1, quality: 1),
-            SpeakerSpan(speaker: "S2", startSeconds: 3, endSeconds: 4, quality: 1),
-        ]
-        let result = TranscriptAssembler.assemble(
-            text: "gap", tokenTimings: [token], speakerSpans: spans)
-        XCTAssertEqual(result.lines.map(\.speaker), ["unknown"])
+    func testAnUnlabeledStretchStaysWithTheTurnBeforeIt() {
+        let result = document([("1", "Hello"), ("unknown", "there"), ("2", "hi")])
+        XCTAssertEqual(result.rendered, "Speaker 1: Hello there\nSpeaker 2: hi")
+    }
+
+    func testOneSpeakerOrNoLinesGivePlainText() {
+        XCTAssertEqual(document([("1", "Hello"), ("unknown", "there")]).rendered, "Hello there")
+        XCTAssertEqual(TranscriptDocument(text: "plain text").rendered, "plain text")
     }
 }
