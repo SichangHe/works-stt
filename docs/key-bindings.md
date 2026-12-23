@@ -5,7 +5,7 @@ Every recipe below runs one command: `~/.local/bin/wstt toggle`. Press once to r
 
 Notes for all tools:
 - use the full path; hotkey tools usually do not load your shell's `PATH`
-- macOS may attribute the microphone prompt to the tool that launched `wstt` (for example Hammerspoon); allow it there
+- `toggle` starts `wstt serve` as its own app for permissions, so macOS asks for microphone access for `wstt`, not for the hotkey tool
 - examples use F5 or ⌥Space; change the key to taste
 
 ## Shortcuts app (no extra install)

@@ -69,4 +69,4 @@ WER: 2.41 %
 
 ## macOS 15
 
-On `macos-15` (15.8.2) the decoder's first Core ML load did not finish in 7 minutes under `cpu`, `gpu` or `ane` (https://github.com/SichangHe/works-stt/actions/runs/42683370247; a stack sample shows it in `bnns::GraphCompile`). On macOS 26.7.2 it loaded in 7 to 75 s. The program therefore requires macOS 26.
+On `macos-15` (15.8.2) the decoder's first Core ML load did not finish in 7 minutes under `cpu`, `gpu` or `ane` (https://github.com/SichangHe/works-stt/actions/runs/42683370247; a stack sample shows it in `bnns::GraphCompile`). On macOS 26.7.2 it loaded in 7 to 75 s. The program therefore uses Core ML only on macOS 26 or newer, and MLX on macOS 14 and 15.
