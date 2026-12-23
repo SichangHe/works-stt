@@ -1,11 +1,10 @@
 #!/bin/sh
 # Short feature checks on Apple Silicon macOS using a released or built binary.
-# usage: scripts/e2e-features OUT_DIR [BINARY]
+# usage: scripts/e2e-diarize OUT_DIR [BINARY]
 set -eu
 out=$1
 mkdir -p "$out"
 bin=${2:-dist/wstt}
-speech=tests/data/librispeech-dev-clean-240s
 export WSTT_TRACE=1
 limit() { perl -e 'alarm shift; exec @ARGV' "$@"; }
 collect() { cp "$HOME/.config/wstt/serve.log" "$out/serve.log" 2>/dev/null || true; }

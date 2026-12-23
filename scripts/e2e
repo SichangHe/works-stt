@@ -1,5 +1,5 @@
 #!/bin/sh
-# End-to-end test on Apple Silicon macOS: build, setup, accuracy, latency, diarization, toggle flow.
+# End-to-end test on Apple Silicon macOS: build, setup, accuracy and latency of file and streaming transcription.
 # usage: scripts/e2e OUT_DIR [BINARY]   (default binary: build from source)
 set -eu
 out=$1
