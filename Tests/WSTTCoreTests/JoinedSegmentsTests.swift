@@ -31,12 +31,16 @@ final class JoinedSegmentsTests: XCTestCase {
     private func run(_ sentences: Int, joins: Bool, tail: [Float] = []) async throws -> (segments: [SpeechSegment], joined: [JoinedSegments]) {
         let log = Log()
         let seen = Seen()
-        let session = Qwen3Session(
-            engine: Task { Engine() }, language: nil, keepAudio: false, live: true, onSegment: { seen.add($0.index) },
-            onJoined: joins ? { join in
+        var onJoined: (@Sendable (JoinedSegments) -> Void)?
+        if joins {
+            onJoined = { join in
                 XCTAssertTrue(seen.has(join.first...join.last), "a join came before its segments")
                 log.add(join)
-            } : nil)
+            }
+        }
+        let engine = Task<any Qwen3Engine, Error> { Engine() }
+        let session = Qwen3Session(
+            engine: engine, language: nil, keepAudio: false, live: true, onSegment: { seen.add($0.index) }, onJoined: onJoined)
         for _ in 0..<sentences {
             for start in stride(from: 0, to: sentence.count, by: 1_600) { session.append(Array(sentence[start..<(start + 1_600)])) }
             try await Task.sleep(for: .milliseconds(200))

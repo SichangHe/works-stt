@@ -176,6 +176,10 @@ public actor DictationService {
                 try await MicrophonePermission.require()
                 input = .microphone(echoCancellation: true)
             }
+            var onJoined: (@Sendable (JoinedSegments) -> Void)?
+            if request.join == true {
+                onJoined = { joined in connection.send("J", JoinedEvent(first: joined.first, last: joined.last, text: joined.text)) }
+            }
             // P: whole partial text; T: unfinished segment; L: finished segments labeled so far; K: keyword heard; S: a segment committed (final, with its index); J: segments heard again as one.
             let take = try DictationTake(
                 input: input, engine: engine, diarizer: diarizer, language: request.language, dropsLateSpeech: true,
@@ -185,8 +189,7 @@ public actor DictationService {
                 keywords: keywordDetector(request.keywords),
                 onKeyword: { connection.send("K", $0) },
                 onCommit: { connection.send("S", SegmentEvent(index: $0.index, start: $0.startSeconds, text: $0.text)) },
-                onJoined: request.join == true
-                    ? { connection.send("J", JoinedEvent(first: $0.first, last: $0.last, text: $0.text)) } : nil)
+                onJoined: onJoined)
             // Stop when the client sends a byte or disconnects, or when the input ends by itself: a file, or a lost
             // microphone, where a take left open would seem to listen but hear nothing.
             let (signal, trigger) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
