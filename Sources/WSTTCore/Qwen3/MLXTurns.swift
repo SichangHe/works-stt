@@ -2,6 +2,18 @@ import Foundation
 import MLX
 import MLXAudioSTT
 
+private struct StepClock {
+    private var mark = Date()
+    private(set) var longest = 0.0
+    private(set) var steps = 0
+
+    mutating func end() {
+        longest = max(longest, Date().timeIntervalSince(mark))
+        steps += 1
+    }
+    mutating func begin() { mark = Date() }
+}
+
 extension MLXEngine {
     /// Mel frames the audio encoder attends over at once (8 s). No attention crosses these windows, so encoding them
     /// one by one gives what encoding them together gives.
@@ -9,23 +21,21 @@ extension MLXEngine {
     /// Prompt tokens read in one step.
     private static let promptStep = 64
 
+    /// Ends a step: jobs that wait for this engine run now. False when the result is no longer wanted.
+    private func makeWay(_ clock: inout StepClock, _ wanted: @Sendable () -> Bool) async -> Bool {
+        clock.end()
+        await Task.yield()
+        clock.begin()
+        return wanted()
+    }
+
     /// The library's decode loop (`generateSingleChunk` at temperature 0) in small steps. After each, work that waits
     /// for this engine runs first, so a long decode here holds up other audio by one step instead of seconds.
     public func transcribeInTurns(_ samples: [Float], language: String?, wanted: @Sendable () -> Bool) async throws -> String? {
         guard samples.count >= 3_200 else { return "" }
         let started = Date()
-        var mark = started
-        var longest = 0.0
-        var steps = 0
-        /// Lets waiting jobs run; false when the result is no longer wanted.
-        func turn() async -> Bool {
-            longest = max(longest, Date().timeIntervalSince(mark))
-            steps += 1
-            await Task.yield()
-            mark = Date()
-            return wanted()
-        }
-        guard await turn(), let tokenizer = model.tokenizer else { return nil }
+        var clock = StepClock()
+        guard await makeWay(&clock, wanted), let tokenizer = model.tokenizer else { return nil }
 
         let (mel, _, audioTokens) = model.preprocessAudio(MLXArray(samples))
         let hint = SpeechCheck.hint(samples: samples.count)
@@ -34,7 +44,7 @@ extension MLXEngine {
         let pad = Int32(model.config.audioTokenId)
         guard let audioStart = ids.firstIndex(of: pad) else { return nil }
         eval(mel)
-        guard await turn() else { return nil }
+        guard await makeWay(&clock, wanted) else { return nil }
 
         var encoded: [MLXArray] = []
         let frames = mel.dim(2)
@@ -43,7 +53,7 @@ extension MLXEngine {
             let features = model.getAudioFeatures(part, featureAttentionMask: MLXArray.ones([1, part.dim(2)]).asType(.int32))
             eval(features)
             encoded.append(features)
-            guard await turn() else { return nil }
+            guard await makeWay(&clock, wanted) else { return nil }
         }
         let audio = MLX.concatenated(encoded, axis: 0)
         let audioEnd = audioStart + audioTokens
@@ -66,7 +76,7 @@ extension MLXEngine {
             eval(next)
             logits = next
             position = end
-            guard await turn() else { return nil }
+            guard await makeWay(&clock, wanted) else { return nil }
         }
 
         var tokens: [Int] = []
@@ -78,7 +88,7 @@ extension MLXEngine {
             let next = model(inputIds: MLXArray([Int32(token)]).expandedDimensions(axis: 0), cache: cache)
             eval(next)
             logits = next
-            guard await turn() else { return nil }
+            guard await makeWay(&clock, wanted) else { return nil }
         }
         Memory.clearCache()
         var text = tokenizer.decode(tokens: tokens)
@@ -89,7 +99,7 @@ extension MLXEngine {
                 Data(
                     String(
                         format: "trace: in turns %.1f s audio, %d steps, longest %.0f ms, all %.0f ms\n",
-                        Double(samples.count) / 16_000, steps, longest * 1000, Date().timeIntervalSince(started) * 1000
+                        Double(samples.count) / 16_000, clock.steps, clock.longest * 1000, Date().timeIntervalSince(started) * 1000
                     ).utf8))
         }
         // Not speech, or the hint repeated: no text is better here than a second long decode.

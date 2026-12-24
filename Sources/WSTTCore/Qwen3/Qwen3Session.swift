@@ -235,10 +235,11 @@ public final class Qwen3Session: @unchecked Sendable {
         waitingJoin = nil
         let engine = self.engine
         let language = self.language
-        Task.detached(priority: .utility) { [weak self] in
+        let wanted: @Sendable () -> Bool = { [weak self] in self?.isDraining == false }
+        Task.detached(priority: .utility) {
             guard let text = try? await engine.value.transcribeInTurns(
-                    join.audio, language: language, wanted: { self?.isDraining == false }),
-                !text.isEmpty, self?.isDraining == false
+                    join.audio, language: language, wanted: wanted),
+                !text.isEmpty, wanted()
             else { return }
             onJoined(JoinedSegments(first: join.first, last: join.last, text: text))
         }
