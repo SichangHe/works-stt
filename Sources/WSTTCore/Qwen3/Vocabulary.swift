@@ -27,7 +27,10 @@ enum Vocabulary {
         return result
     }
 
-    /// Whether `text` has three neighbouring entries of `hint` in its order, or is nothing but one or two of them
+    /// This many words in the hint's order are taken as a repeat of it.
+    static let repeatedWords = 6
+
+    /// Whether `text` has `repeatedWords` neighbouring words or three neighbouring entries of `hint` in its order, or is nothing but one or two of them
     /// ("Huh?" came out as "Haiku.").
     /// A false alarm only costs the hint for that segment.
     static func echoes(_ hint: String, in text: String) -> Bool {
@@ -38,6 +41,11 @@ enum Vocabulary {
         let heard = words(text)
         func contains(_ run: [String]) -> Bool {
             run.count <= heard.count && (0...(heard.count - run.count)).contains { heard[$0..<($0 + run.count)].elementsEqual(run) }
+        }
+        // The hint may be prose, of which the model can repeat any part.
+        let all = words(hint)
+        if all.count >= Self.repeatedWords, (0...(all.count - Self.repeatedWords)).contains(where: { contains(Array(all[$0..<($0 + Self.repeatedWords)])) }) {
+            return true
         }
         return entries.indices.contains { first in
             if first + 3 <= entries.count, contains(entries[first..<(first + 3)].flatMap { $0 }) { return true }

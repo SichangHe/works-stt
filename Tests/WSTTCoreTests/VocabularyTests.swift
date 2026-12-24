@@ -37,5 +37,8 @@ final class VocabularyTests: XCTestCase {
             XCTAssertEqual(SpeechCheck.transcribe(language: nil, hint: hint) { hint, _ in hint.isEmpty ? "plain" : speech }, speech, speech)
         }
         XCTAssertFalse(Vocabulary.echoes("", in: "anything"))
+        let prose = "Notes about the async runtime Tokio. The executor polls a future, and its waker can wake the queued task."
+        XCTAssertTrue(Vocabulary.echoes(prose, in: "So the async runtime Tokio. The executor polls."))
+        XCTAssertFalse(Vocabulary.echoes(prose, in: "Does the executor of Tokio poll the queued task?"))
     }
 }
