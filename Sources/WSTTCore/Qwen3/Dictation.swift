@@ -194,6 +194,20 @@ public enum Qwen3Runtime {
         }
     }
 
+    /// A short recording nobody waits for: every other job of the engine goes first, at every step of the decode.
+    public static func transcribeInTurns(
+        path: String, engineTask: Task<any Qwen3Engine, Error>, language: String?, wanted: @escaping @Sendable () -> Bool
+    ) async throws -> TranscriptDocument {
+        guard FileManager.default.fileExists(atPath: path) else { throw TranscriberError.fileMissing(path) }
+        let started = Date()
+        let samples = try AudioConverter().resampleAudioFile(URL(fileURLWithPath: path))
+        guard samples.count <= 30 * 16_000 else { throw ControlError.serverFailed("--background takes up to 30 s of audio") }
+        guard let text = try await engineTask.value.transcribeInTurns(samples, language: language, wanted: wanted) else {
+            throw ControlError.serverFailed("--background needs the MLX engine (\(Qwen3Backend.current.rawValue) runs), or the command was stopped")
+        }
+        return TranscriptDocument(text: text, processingSeconds: Date().timeIntervalSince(started))
+    }
+
     /// Offline path for files: the same segmenter, run as fast as the model allows.
     public static func transcribeFile(
         path: String, engineTask: Task<any Qwen3Engine, Error>,
@@ -206,7 +220,7 @@ public enum Qwen3Runtime {
         }
         let started = Date()
         let samples = try AudioConverter().resampleAudioFile(URL(fileURLWithPath: expanded))
-        let session = Qwen3Session(engine: engineTask, language: language, keepAudio: false)
+        let session = Qwen3Session(engine: engineTask, language: language, keepAudio: false, recorded: true)
         var index = 0
         while index < samples.count {
             let end = min(samples.count, index + 16_000)

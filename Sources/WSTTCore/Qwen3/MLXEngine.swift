@@ -9,7 +9,7 @@ import MLXAudioSTT
 /// `failed assertion _status < MTLCommandBufferStatusCommitted`.
 public actor MLXEngine: Qwen3Engine {
     nonisolated public var unownedExecutor: UnownedSerialExecutor { MLXThread.shared.asUnownedSerialExecutor() }
-    private static let trace = ProcessInfo.processInfo.environment["WSTT_TRACE"] == "1"
+    static let trace = ProcessInfo.processInfo.environment["WSTT_TRACE"] == "1"
 
     public static func load(variant: Qwen3Variant) async throws -> MLXEngine {
         let root = try await Qwen3Assets.ensure(variant)
@@ -22,7 +22,7 @@ public actor MLXEngine: Qwen3Engine {
     }
 
     private var loaded: Qwen3ASRModel?
-    private var model: Qwen3ASRModel { loaded! }
+    var model: Qwen3ASRModel { loaded! }
 
     private func loadModel(root: URL) async throws {
         loaded = try await Qwen3ASRModel.fromModelDirectory(root)

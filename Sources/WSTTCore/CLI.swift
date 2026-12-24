@@ -37,6 +37,8 @@ public struct ModelOptions: Equatable, Sendable {
 
 public struct TranscribeOptions: Equatable, Sendable {
     public let paths: [String]
+    /// Other work on the server goes first at every step; stopping this command stops the decode.
+    public let background: Bool
     public let model: ModelOptions
     public let output: OutputOptions
     public var diarize: Bool { model.diarize }
@@ -131,6 +133,7 @@ public enum CLIParser {
             return .transcribe(
                 TranscribeOptions(
                     paths: parsed.paths,
+                    background: parsed.background,
                     model: parsed.model,
                     output: parsed.output
                 ))
@@ -163,7 +166,7 @@ public enum CLIParser {
         allowsInput: Bool
     ) throws -> (
         paths: [String], inputPath: String?, speed: Double,
-        model: ModelOptions, output: OutputOptions, keywords: KeywordOptions, join: Bool
+        model: ModelOptions, output: OutputOptions, keywords: KeywordOptions, join: Bool, background: Bool
     ) {
         var paths: [String] = []
         var inputPath: String?
@@ -172,6 +175,7 @@ public enum CLIParser {
         var output = OutputOptions()
         var keywords = KeywordOptions()
         var join = false
+        var background = false
         var index = 0
         while index < arguments.count {
             let argument = arguments[index]
@@ -200,6 +204,8 @@ public enum CLIParser {
                 index += 1
                 guard index < arguments.count else { throw CLIError.missingValue(argument) }
                 inputPath = arguments[index]
+            case "--background" where !allowsInput && allowsDiarization:
+                background = true
             case "--join" where allowsInput:
                 join = true
             case "--no-kws" where allowsInput:
@@ -235,7 +241,7 @@ public enum CLIParser {
             }
             index += 1
         }
-        return (paths, inputPath, speed, model, output, keywords, join)
+        return (paths, inputPath, speed, model, output, keywords, join, background)
     }
 }
 
@@ -257,6 +263,7 @@ usage:
          ATTENTION, POTATO, TOMATO, TORNADO: --no-kws, --keywords FILE (default ~/.config/wstt/keywords.txt),
          --kws-threshold 0.25. FILE lines are `▁AT T ENT ION [:boost] [#threshold] @TAG` (BPE pieces)
   wstt transcribe FILE... [--diarize]
+  wstt transcribe FILE --background         up to 30 s of audio nobody waits for: other work goes first (MLX only)
   wstt profile-model MODEL.mlmodelc... [--compute ane|gpu|cpu|all]
   wstt doctor
 

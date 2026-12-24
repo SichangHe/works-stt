@@ -18,7 +18,7 @@ public struct JoinedSegments: Sendable, Equatable {
 }
 
 /// Streaming front end. `append` never waits on inference: it only copies samples and starts
-/// background work. Audio is committed as a segment at a pause (after 8 s) or by 30 s (20 s when live), so the
+/// background work. Audio is committed as a segment at a pause (after 8 s, a recording after 20 s) or by 30 s (20 s when live), so the
 /// work left when recording stops is bounded by one segment regardless of total length.
 /// Live takes never fall behind real time: a segment or partial that waited in the engine's queue longer than
 /// `liveLagBudget` is dropped (its text is empty), so after a backlog (e.g. music decoding slowly) the newest audio
@@ -26,13 +26,12 @@ public struct JoinedSegments: Sendable, Equatable {
 public final class Qwen3Session: @unchecked Sendable {
     private static let rate = 16_000
     private let maxSegment: Int
-    private static let pauseMinimum = 8 * rate
-    /// The most audio heard again as one: a decode cannot be interrupted, and the next one waits for it.
+    /// A segment ends at the first pause after this much audio.
+    private let pauseMinimum: Int
+    /// The most audio heard again as one.
     private static let maxJoined = 20 * rate
     /// Segments are heard again only after this much new speech, so a take that ends at a pause never waits for it.
     private static let speechBeforeJoin = rate
-    /// A joined decode that would wait longer than this is dropped: newer speech matters more.
-    private static let joinedPatience: TimeInterval = 0.5
     /// How long live work may wait in the engine queue before it is dropped.
     static let liveLagBudget: TimeInterval = 4
     private static let partialInterval: TimeInterval = 0.75   // 🧑 2026-12-14 commands started ~4 s late: an utterance ends on a repeated partial, so partials come twice as often
@@ -67,7 +66,7 @@ public final class Qwen3Session: @unchecked Sendable {
     private var draining = false
 
     public init(
-        engine: Task<any Qwen3Engine, Error>, language: String?, keepAudio: Bool, live: Bool = false,
+        engine: Task<any Qwen3Engine, Error>, language: String?, keepAudio: Bool, live: Bool = false, recorded: Bool = false,
         onPartial: (@Sendable (String) -> Void)? = nil,
         onTail: (@Sendable (String) -> Void)? = nil,
         onSegment: (@Sendable (SpeechSegment) -> Void)? = nil,
@@ -77,6 +76,8 @@ public final class Qwen3Session: @unchecked Sendable {
         self.language = language
         self.keepAudio = keepAudio
         self.live = live
+        // A recording is all there already: longer segments cost no waiting, and each cut adds a full stop.
+        pauseMinimum = (recorded ? 20 : 8) * Self.rate
         self.maxSegment = (live ? 20 : 30) * Self.rate   // a cut mid-sentence adds a full stop and changes words (2026-12-22), so pieces are as long as the lag budget allows
         self.onPartial = onPartial
         self.onTail = onTail
@@ -169,7 +170,7 @@ public final class Qwen3Session: @unchecked Sendable {
             }
             return cut
         }
-        if pending.count >= Self.pauseMinimum {
+        if pending.count >= pauseMinimum {
             let tail = Self.rate / 2
             let threshold = max(0.006, noiseFloor * 3)
             if Self.rms(pending[(pending.count - tail)...]) < threshold { return pending.count }
@@ -235,9 +236,8 @@ public final class Qwen3Session: @unchecked Sendable {
         let engine = self.engine
         let language = self.language
         Task.detached(priority: .utility) { [weak self] in
-            let deadline = Date().addingTimeInterval(Self.joinedPatience)
-            guard self?.isDraining == false,
-                let text = try? await engine.value.transcribe(join.audio, language: language, unlessStaleAt: deadline),
+            guard let text = try? await engine.value.transcribeInTurns(
+                    join.audio, language: language, wanted: { self?.isDraining == false }),
                 !text.isEmpty, self?.isDraining == false
             else { return }
             onJoined(JoinedSegments(first: join.first, last: join.last, text: text))

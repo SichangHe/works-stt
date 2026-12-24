@@ -66,6 +66,7 @@ struct WSTTMain {
             // Runs inside `serve` so every command shares one copy of the models.
             var request = JobRequest(kind: .transcribe, model: options.model)
             request.paths = options.paths.map { absolute($0) }
+            request.background = options.background ? true : nil
             let result = try await JobClient.run(request, onPartial: { _ in })
             for file in result.files {
                 FileHandle.standardError.write(Data(String(format: "%@: processed in %.2f s\n", file.path, file.seconds).utf8))

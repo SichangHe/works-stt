@@ -160,7 +160,11 @@ public actor DictationService {
         case .transcribe:
             let models = try await diarizer?.value
             let documents = try await ConcurrentProcessor.map(request.paths) { path in
-                try await Qwen3Runtime.transcribeFile(
+                if request.background == true {
+                    return try await Qwen3Runtime.transcribeInTurns(
+                        path: path, engineTask: engine, language: request.language, wanted: { connection.isOpen })
+                }
+                return try await Qwen3Runtime.transcribeFile(
                     path: path, engineTask: engine, diarizer: models, language: request.language)
             }
             var result = JobResult()

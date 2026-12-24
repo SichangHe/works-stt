@@ -20,6 +20,8 @@ public struct JobRequest: Codable, Sendable {
     public var keywords: KeywordSettings?
     /// `record`: send `J` messages; `nil` is off (also what an older client sends).
     public var join: Bool?
+    /// `transcribe`: let every other job go first; `nil` is off.
+    public var background: Bool?
 
     public init(kind: Kind, model: ModelOptions, keywords: KeywordSettings? = nil) {
         self.keywords = keywords
@@ -66,6 +68,13 @@ final class JobConnection: @unchecked Sendable {
     let fd: Int32
     private let lock = NSLock()
     init(fd: Int32) { self.fd = fd }
+
+    /// False once the client is gone.
+    var isOpen: Bool {
+        var byte: UInt8 = 0
+        let count = recv(fd, &byte, 1, MSG_PEEK | MSG_DONTWAIT)
+        return count > 0 || (count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+    }
 
     func send(_ tag: String, _ value: some Encodable) {
         guard let json = try? JSONEncoder().encode(value) else { return }

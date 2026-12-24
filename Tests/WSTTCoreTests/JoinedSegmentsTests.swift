@@ -9,6 +9,9 @@ final class JoinedSegmentsTests: XCTestCase {
         func transcribe(_ samples: [Float], language: String?, unlessStaleAt deadline: Date?) async throws -> String? {
             try await transcribe(samples, language: language)
         }
+        func transcribeInTurns(_ samples: [Float], language: String?, wanted: @Sendable () -> Bool) async throws -> String? {
+            wanted() ? try await transcribe(samples, language: language) : nil
+        }
     }
 
     private final class Log: @unchecked Sendable {
@@ -67,6 +70,23 @@ final class JoinedSegmentsTests: XCTestCase {
         XCTAssertEqual(short.joined, [])
         let talking = try await run(2, joins: true, tail: Array(sentence[..<32_000]))
         XCTAssertEqual(talking.joined.map { [$0.first, $0.last] }, [[0, 1]])
+    }
+
+    func testARecordingIsNotCutAtAnEarlyPause() async throws {
+        for (recorded, count) in [(true, 1), (false, 2)] {
+            let session = Qwen3Session(
+                engine: Task<any Qwen3Engine, Error> { Engine() }, language: nil, keepAudio: false, recorded: recorded)
+            for start in stride(from: 0, to: sentence.count, by: 16_000) { session.append(Array(sentence[start..<(start + 16_000)])) }
+            session.append(Array(sentence[..<48_000]))
+            let segments = try await session.finish()
+            XCTAssertEqual(segments.count, count)
+        }
+    }
+
+    func testBackgroundIsParsedForFilesOnly() throws {
+        guard case .transcribe(let options) = try CLIParser.parse(["transcribe", "a.wav", "--background"]) else { return XCTFail("transcribe expected") }
+        XCTAssertTrue(options.background)
+        XCTAssertThrowsError(try CLIParser.parse(["record", "--background"]))
     }
 
     func testOneSegmentOrNoReaderJoinsNothing() async throws {
