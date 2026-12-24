@@ -88,6 +88,23 @@ final class JoinedSegmentsTests: XCTestCase {
         }
     }
 
+    func testALateSegmentIsDroppedOnlyForNewerSpeech() async throws {
+        struct Late: Qwen3Engine {
+            func transcribe(_ samples: [Float], language: String?) async throws -> String { "kept" }
+            func transcribe(_ samples: [Float], language: String?, unlessStaleAt deadline: Date?) async throws -> String? { deadline == nil ? "kept" : nil }
+        }
+        for (sentences, kept) in [(1, 1), (3, 1)] {
+            let session = Qwen3Session(
+                engine: Task<any Qwen3Engine, Error> { try await Task.sleep(for: .seconds(2)); return Late() }, language: nil, keepAudio: false, live: true)
+            // Silence first, so that the noise level is known; the last sentence ends in 2 s of silence.
+            let speech = [Float](repeating: 0, count: 8_000) + (0..<sentences).flatMap { _ in sentence } + [Float](repeating: 0, count: 16_000)
+            for start in stride(from: 0, to: speech.count, by: 1_600) { session.append(Array(speech[start..<min(speech.count, start + 1_600)])) }
+            let segments = try await session.finish()
+            XCTAssertEqual(segments.filter { $0.text == "kept" && $0.endSample > (sentences - 1) * 144_000 + 8_000 && $0.startSample < sentences * 144_000 - 16_000 }.count, kept)
+            XCTAssertTrue(segments.allSatisfy { $0.startSample >= (sentences - 1) * 144_000 - 8_000 }, "an older late segment is dropped")
+        }
+    }
+
     func testNothingIsSentAfterTheAnswer() {
         var fds: [Int32] = [0, 0]
         XCTAssertEqual(pipe(&fds), 0)

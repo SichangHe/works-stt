@@ -21,7 +21,7 @@ public struct JoinedSegments: Sendable, Equatable {
 /// background work. Audio is committed as a segment at a pause (after 8 s, a recording after 20 s) or by 30 s (20 s when live), so the
 /// work left when recording stops is bounded by one segment regardless of total length.
 /// Live takes never fall behind real time: a segment or partial that waited in the engine's queue longer than
-/// `liveLagBudget` is dropped (its text is empty), so after a backlog (e.g. music decoding slowly) the newest audio
+/// `liveLagBudget` is dropped (its text is empty) when newer speech waits, so after a backlog (e.g. music decoding slowly) the newest audio
 /// is transcribed next. Without this, the queue grew without bound and the stream went deaf until `wstt quit`.
 public final class Qwen3Session: @unchecked Sendable {
     private static let rate = 16_000
@@ -66,6 +66,8 @@ public final class Qwen3Session: @unchecked Sendable {
     private var waitingJoin: (first: Int, last: Int, audio: [Float])?
     /// Samples above the noise since the last segment.
     private var newSpeech = 0
+    /// The newest segment with speech in it.
+    private var newestSpoken = -1
     /// Segments whose text was given to `onSegment`.
     private var announced: Set<Int> = []
     private var draining = false
@@ -201,13 +203,16 @@ public final class Qwen3Session: @unchecked Sendable {
         let language = self.language
         let onSegment = self.onSegment
         if !final { extendJoined(with: audio, index: index) }
+        if newSpeech > 0 { newestSpoken = index }
         newSpeech = 0
         let droppable = live && !final   // the take's last segment is the newest audio: always kept
         tasks.append(
             Task.detached(priority: .userInitiated) { [weak self] in
                 let loaded = try await engine.value
                 let deadline = droppable ? Date().addingTimeInterval(Self.liveLagBudget) : nil   // from here, so speech during model loading is not dropped for that wait
-                let decoded = try await loaded.transcribe(audio, language: language, unlessStaleAt: deadline)
+                var decoded = try await loaded.transcribe(audio, language: language, unlessStaleAt: deadline)
+                // Late, but nothing was said since (a pause ended the take's last words): dropping it would gain nothing.
+                if decoded == nil, self?.isNewestSpeech(index) == true { decoded = try await loaded.transcribe(audio, language: language) }
                 if decoded == nil {
                     FileHandle.standardError.write(Data(String(format: "live: dropped a %.1f s segment that waited over %.0f s for the engine\n", Double(audio.count) / 16_000, Self.liveLagBudget).utf8))
                 }
@@ -218,6 +223,12 @@ public final class Qwen3Session: @unchecked Sendable {
                 self?.recordAnnounced(index)
                 return segment
             })
+    }
+
+    private func isNewestSpeech(_ index: Int) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return newestSpoken <= index
     }
 
     private func recordAnnounced(_ index: Int) {
