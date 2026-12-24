@@ -107,14 +107,15 @@ public actor CoreMLEngine: Qwen3Engine {
     public func transcribe(_ samples: [Float], language: String? = nil) throws -> String {
         let clock = ContinuousClock()
         let t0 = clock.now
-        let features = mel.logMel(samples)
+        let heard = Pauses.shorten(samples)
+        let features = mel.logMel(heard)
         guard features.frames >= 20 else { return "" }
         let t1 = clock.now
         let (audio, tokenCount) = try encode(features.values, frames: features.frames)
         let t2 = clock.now
         var steps = 0
         let text = try SpeechCheck.transcribe(language: language, hint: SpeechCheck.hint(samples: samples.count)) { hint, language in
-            let ids = try generate(audio: audio, tokenCount: tokenCount, language: language, hint: hint, limit: SpeechCheck.tokenLimit(samples: samples.count))
+            let ids = try generate(audio: audio, tokenCount: tokenCount, language: language, hint: hint, limit: SpeechCheck.tokenLimit(samples: heard.count))
             steps += ids.count
             let body = ids.firstIndex(of: config.asrText).map { ids[($0 + 1)...] } ?? ids[...]
             return DecoderLoop.strip(tokenizer.decode(Array(body)).trimmingCharacters(in: .whitespacesAndNewlines))

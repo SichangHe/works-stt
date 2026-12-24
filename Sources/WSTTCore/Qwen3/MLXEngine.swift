@@ -38,11 +38,12 @@ public actor MLXEngine: Qwen3Engine {
     public func transcribe(_ samples: [Float], language: String?) throws -> String {
         guard samples.count >= 3_200 else { return "" }
         let started = Date()
-        let audio = MLXArray(samples)
+        let heard = Pauses.shorten(samples)
+        let audio = MLXArray(heard)
         let text = SpeechCheck.transcribe(language: language, hint: SpeechCheck.hint(samples: samples.count)) { hint, language in
             DecoderLoop.strip(
                 model.generate(
-                    audio: audio, maxTokens: SpeechCheck.tokenLimit(samples: samples.count), context: hint, language: language
+                    audio: audio, maxTokens: SpeechCheck.tokenLimit(samples: heard.count), context: hint, language: language
                 ).text
                     .trimmingCharacters(in: .whitespacesAndNewlines))
         }
