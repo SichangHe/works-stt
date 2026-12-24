@@ -106,7 +106,15 @@ final class LiveView: @unchecked Sendable {
                         locked { log.update(take: index, pieces: pieces) }
                         scheduleDraw()
                     })
-                locked { log.finish(take: index, pieces: result.pieces) }
+                locked {
+                    log.finish(take: index, pieces: result.pieces)
+                    // Still recording here means the take ended by itself.
+                    if recording, log.takes.count - 1 == index {
+                        recording = false
+                        stopCurrent = nil
+                        status = "paused: the microphone stopped"
+                    }
+                }
             } catch {
                 locked {
                     log.finish(take: index, pieces: log.takes[index].pieces)

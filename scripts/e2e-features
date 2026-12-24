@@ -29,9 +29,13 @@ limit 600 "$bin" transcribe "$out/in6.wav" >"$out/clip.stdout" 2>/dev/null
 # `serve` reads WSTT_FAKE_MIC when it starts, so restart the one `transcribe` started.
 "$bin" quit >/dev/null || true
 sleep 1
+# An older version left these readable by other accounts; starting the server closes them.
+chmod 755 "$HOME/.config/wstt"; chmod 644 "$HOME/.config/wstt/serve.log"
 export WSTT_FAKE_MIC="$out/in14.wav"
 printf 'sentinel' | pbcopy
 note "toggle 1: $(limit 600 "$bin" toggle)"
+modes=$(cd "$HOME/.config/wstt" && stat -f %Lp . serve.log control.sock | tr '\n' ' ')
+[ "$modes" = "700 600 600 " ] && note "private files: PASS" || note "private files: FAIL: $modes"
 sleep 15
 t0=$(now)
 limit 900 "$bin" toggle >"$out/toggle.txt"

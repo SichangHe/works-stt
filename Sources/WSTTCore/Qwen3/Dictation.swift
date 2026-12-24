@@ -93,7 +93,12 @@ public final class DictationTake: @unchecked Sendable {
                 }
             }
             if let micSamples {
-                for try await samples in micSamples { take(samples) }
+                do {
+                    for try await samples in micSamples { take(samples) }
+                } catch RecorderError.captureOverrun {
+                    // Keep what was captured: failing here would lose the whole take.
+                    MicrophoneCapture.log("\(RecorderError.captureOverrun.localizedDescription); the take ends with the audio so far")
+                }
             } else if let fileBuffers {
                 let converter = AudioConverter()
                 for try await buffer in fileBuffers { take(try converter.resampleBuffer(buffer)) }
@@ -102,7 +107,7 @@ public final class DictationTake: @unchecked Sendable {
         }
     }
 
-    /// Completes when a file input has been fully consumed (never for a live microphone).
+    /// Completes when the input has ended: a file fully consumed, or a microphone capture that stopped (also by `stop`).
     public func waitForInputEnd() async throws { try await consumer.value }
 
     public func stop() async throws -> DictationResult {

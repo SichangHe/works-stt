@@ -36,6 +36,28 @@ public enum ControlSocket {
     /// Directory that holds the socket and the log.
     static var socketDirectory: URL { URL(fileURLWithPath: path).deletingLastPathComponent() }
 
+    /// Creates the socket's directory. The log and the vocabulary hold what the user said, so wstt's own directory is
+    /// closed to other accounts, also when an older version left it open. A custom socket may sit in a directory
+    /// that others use, so that one is only created private, never changed.
+    static func prepareDirectory() throws {
+        try createPrivateDirectory(socketDirectory, tighten: customPath == nil)
+    }
+
+    static func createPrivateDirectory(_ url: URL, tighten: Bool) throws {
+        try FileManager.default.createDirectory(
+            at: url, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        if tighten { chmod(url.path, 0o700) }
+    }
+
+    /// Creates or empties a log that only this account can read; `open`'s mode does not apply to an existing file.
+    static func startPrivateLog(_ path: String) {
+        let fd = open(path, O_WRONLY | O_CREAT, 0o600)
+        guard fd >= 0 else { return }
+        fchmod(fd, 0o600)
+        ftruncate(fd, 0)
+        close(fd)
+    }
+
     static func address() -> sockaddr_un {
         var address = sockaddr_un()
         address.sun_family = sa_family_t(AF_UNIX)
@@ -115,8 +137,8 @@ public enum ControlClient {
     /// launched `toggle` (Karabiner, a hotkey app), which has no microphone permission and cannot be
     /// added in System Settings; disclaimed, macOS asks once for wstt itself.
     private static func launchServer(arguments: [String] = []) throws {
-        try FileManager.default.createDirectory(at: ControlSocket.socketDirectory, withIntermediateDirectories: true)
-        FileManager.default.createFile(atPath: ControlSocket.logPath, contents: nil)
+        try ControlSocket.prepareDirectory()
+        ControlSocket.startPrivateLog(ControlSocket.logPath)
         let executable = Bundle.main.executablePath ?? CommandLine.arguments[0]
         var actions: posix_spawn_file_actions_t?
         posix_spawn_file_actions_init(&actions)
@@ -162,7 +184,7 @@ public final class ControlServer: @unchecked Sendable {
     }
 
     public func start() throws {
-        try FileManager.default.createDirectory(at: ControlSocket.socketDirectory, withIntermediateDirectories: true)
+        try ControlSocket.prepareDirectory()
         if let existing = ControlSocket.connectClient() {
             close(existing)
             throw ControlError.serverFailed("wstt serve is already running")

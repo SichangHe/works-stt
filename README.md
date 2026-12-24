@@ -1,7 +1,7 @@
 # wstt
 (authored by agents unless marked 🧑)
 
-Works STT: command `wstt`, config and runtime files in `~/.config/wstt/` (control socket, `serve.log`). Companion: [Works TTS](https://github.com/SichangHe/works-tts) (`wtts`). Formerly `mac-stt` (that command name is no longer installed): `wstt` moves the old `~/Library/Application Support/mac-stt` directory to `~/.config/wstt` on first run, and still reads `MAC_STT_*` environment variables when the `WSTT_*` one is unset. macOS asks for microphone access again after the rename (new app identity `io.github.sichanghe.wstt`).
+Works STT: command `wstt`, config and runtime files in `~/.config/wstt/` (control socket, `serve.log`; closed to other accounts). Companion: [Works TTS](https://github.com/SichangHe/works-tts) (`wtts`). Formerly `mac-stt` (that command name is no longer installed): `wstt` moves the old `~/Library/Application Support/mac-stt` directory to `~/.config/wstt` on first run, and still reads `MAC_STT_*` environment variables when the `WSTT_*` one is unset. macOS asks for microphone access again after the rename (new app identity `io.github.sichanghe.wstt`).
 
 On-device speech-to-text for Apple Silicon. Bind one command to a key: press once to record, press again to get the text on your clipboard.
 
@@ -44,7 +44,7 @@ Common options: `--diarize` (speaker labels; off by default), `--no-clipboard`, 
 - Model: Qwen3-ASR 1.7B (Alibaba Qwen team, Apache-2.0), in a Core ML conversion by Raymond Chin pinned by commit. See [docs/model-choice.md](docs/model-choice.md) for the leaderboard evidence and the risks of that choice.
 - Vocabulary: put names and jargon the model gets wrong (`Tokio`, `jemalloc`), one per line, in `~/.config/wstt/vocabulary.txt`. They are given to the model as a hint, up to 600 characters, for audio of 2.5 s or longer (Core ML also leaves them out when a segment leaves no room); edits apply at once.
 - Echo cancellation: `wstt record` (what hands-free control uses) and the live `wstt transcribe` capture through Apple's voice-processing I/O, which subtracts what the Mac is playing (e.g. text-to-speech). Hotkey takes (`toggle`/`start`) skip it: turning it on takes about 2 s on a MacBook Pro, so they start in under 0.2 s instead. A hotkey take started while `record` runs shares its capture, echo cancellation included; the other way round, `record` or live `transcribe` started during a hotkey take goes without it. Set `WSTT_NO_AEC=1` in the environment of `wstt serve` (or of the command that starts it) to turn it off. Not exercised by CI (no speakers); the fake-microphone file input bypasses it.
-- Capture never waits for inference. The capture callback copies buffers into a bounded queue; one consumer resamples to 16 kHz and appends to a session. Overflow fails loudly instead of dropping audio.
+- Capture never waits for inference. The capture callback copies buffers into a bounded queue; one consumer resamples to 16 kHz and appends to a session. If the queue ever fills, the take ends and keeps the audio up to there; `serve.log` says so.
 - Streaming: the session cuts audio into segments at a pause (after 8 s) or at the quietest point before a length limit, and transcribes each segment in the background while you keep talking. The limit is 30 s for hotkey takes (`toggle`/`start`) and `transcribe FILE`, and 20 s for every `record` take, including `record --input` and the live `wstt transcribe`. In `record` takes, a segment that waited over 4 s for the model is dropped, so the text keeps up with the newest speech; the segment cut when you stop is always kept. When decoding keeps up, only the last segment remains when you stop, so without `--diarize` the wait does not grow with total speech length; `--diarize` transcribes segments with several speakers again after you stop.
 - Partial text from the current unfinished segment is refreshed at most every 0.75 s (less often when decoding is slow).
 - A new take can start while the previous one is still being transcribed.
@@ -53,7 +53,7 @@ Common options: `--diarize` (speaker labels; off by default), `--no-clipboard`, 
 
 ## requirements
 
-- Apple Silicon Mac, macOS 14 or newer. The engine depends on the macOS version (`WSTT_BACKEND=coreml|mlx` overrides):
+- Apple Silicon Mac, macOS 14 or newer. The engine depends on the macOS version (`WSTT_BACKEND=coreml|mlx` overrides; `coreml` needs macOS 15):
   - macOS 26 or newer: Core ML (`raymondchins/qwen3-asr-*-coreml`). On macOS 26.7 it loaded in seconds.
   - macOS 14 and 15: MLX on the GPU (`mlx-community/Qwen3-ASR-*-8bit`). Core ML's stateful decoder needs macOS 15, and on a hosted macOS 15.8 runner its first compile did not finish in 7 minutes.
   - macOS 14 is untested on real hardware: GitHub has no hosted macOS 14 Apple Silicon runners. The MLX path was tested on hosted macOS 15 runners, and the binary's minimum OS is 14.0.

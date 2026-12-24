@@ -99,10 +99,8 @@ public final class MicrophoneCapture: @unchecked Sendable {
             guard let result = self?.buffers.yield(copy) else { return }
             guard result != .terminated else { return }
             guard result == .enqueued else {
-                FileHandle.standardError.write(
-                    Data("\naudio overrun: inference could not keep up; stopping\n".utf8)
-                )
-                raise(SIGINT)
+                // The stream has ended with captureOverrun; the hub then ends the takes, which keep their audio so far.
+                Self.log("the capture queue is full; ending the capture")
                 return
             }
         }
@@ -194,13 +192,13 @@ public enum RecorderError: Error, LocalizedError {
         case .invalidAudioFile:
             "could not allocate an audio-file input buffer"
         case .microphonePermissionDenied(let state):
-            "microphone access is required (\(state)). macOS asks the app that started wstt; "
-                + "allow it in System Settings > Privacy & Security > Microphone, or reset with "
-                + "`tccutil reset Microphone BUNDLE_ID` and retry"
+            "microphone access is required (\(state)). Allow wstt in System Settings > Privacy & Security > Microphone, "
+                + "then run `wstt quit` and retry. If you started `wstt serve` yourself, allow the app you started it "
+                + "from (e.g. the terminal) instead"
         case .captureOverrun:
-            "audio inference fell behind the bounded capture queue; use a faster compute policy or close competing workloads"
+            "this Mac was too busy to read the microphone in time; close competing workloads"
         case .diarizationOverrun:
-            "live diarization fell more than 20 seconds behind; retry without --diarize or close competing workloads"
+            "live diarization fell about an hour behind; retry without --diarize or close competing workloads"
         case .noInput(let detail):
             "no microphone input: \(detail)"
         }

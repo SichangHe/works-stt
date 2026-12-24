@@ -21,11 +21,16 @@ public enum Qwen3Backend: String, Sendable {
     case coreml
     case mlx
 
-    /// `WSTT_BACKEND=coreml|mlx` overrides; otherwise Core ML on macOS 26 or newer, MLX before.
     public static var current: Qwen3Backend {
-        if let name = ProcessInfo.processInfo.environment["WSTT_BACKEND"], let forced = Qwen3Backend(rawValue: name) {
-            return forced
-        }
-        return ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 26 ? .coreml : .mlx
+        choose(
+            override: ProcessInfo.processInfo.environment["WSTT_BACKEND"],
+            macOS: ProcessInfo.processInfo.operatingSystemVersion.majorVersion)
+    }
+
+    /// `WSTT_BACKEND=coreml|mlx` overrides; otherwise Core ML on macOS 26 or newer, MLX before. Core ML cannot run
+    /// before macOS 15, so there the override is ignored: the model files must match the engine that loads them.
+    static func choose(override: String?, macOS: Int) -> Qwen3Backend {
+        guard macOS >= 15 else { return .mlx }
+        return override.flatMap(Qwen3Backend.init(rawValue:)) ?? (macOS >= 26 ? .coreml : .mlx)
     }
 }
