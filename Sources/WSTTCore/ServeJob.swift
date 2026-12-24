@@ -3,7 +3,8 @@ import Foundation
 /// `transcribe` and `record` run inside `serve`, so every wstt command shares one copy of the models.
 /// Protocol on the control socket: the client sends `JOB {request json}\n`; the server answers with lines
 /// `P {"text":…}` (live partial), `T {"text":…}` (unfinished segment), `L [lines]` (finished segments labeled so far),
-/// `K {"word":…,"seconds":…}` (keyword heard), `S {"index":…,"start":…,"text":…}` (segment committed), all for `record`,
+/// `K {"word":…,"seconds":…}` (keyword heard), `S {"index":…,"start":…,"text":…}` (segment committed),
+/// `J {"first":…,"last":…,"text":…}` (segments heard again as one recording), all for `record`,
 /// then one `D {result json}` or `E {"text":…}`. For `record`, the client sends one byte (or closes) to stop.
 public struct JobRequest: Codable, Sendable {
     public enum Kind: String, Codable, Sendable { case transcribe, record }
@@ -17,6 +18,8 @@ public struct JobRequest: Codable, Sendable {
     public var compute: String
     /// `record`: keyword spotting on the microphone; `nil` is off (also what a client from before keyword spotting sends).
     public var keywords: KeywordSettings?
+    /// `record`: send `J` messages; `nil` is off (also what an older client sends).
+    public var join: Bool?
 
     public init(kind: Kind, model: ModelOptions, keywords: KeywordSettings? = nil) {
         self.keywords = keywords
@@ -52,6 +55,12 @@ struct SegmentEvent: Codable {
     let text: String
 }
 
+struct JoinedEvent: Codable {
+    let first: Int
+    let last: Int
+    let text: String
+}
+
 /// Serializes writes to one client connection.
 final class JobConnection: @unchecked Sendable {
     let fd: Int32
@@ -81,7 +90,8 @@ public enum JobClient {
         onTail: (@Sendable (String) -> Void)? = nil,
         onPieces: (@Sendable ([TranscriptLine]) -> Void)? = nil,
         onKeyword: (@Sendable (KeywordHit) -> Void)? = nil,
-        onSegment: (@Sendable (Int, Double, String) -> Void)? = nil
+        onSegment: (@Sendable (Int, Double, String) -> Void)? = nil,
+        onJoined: (@Sendable (Int, Int, String) -> Void)? = nil
     ) async throws -> JobResult {
         var fd = ControlSocket.connectClient()
         if fd == nil {
@@ -117,6 +127,8 @@ public enum JobClient {
                     if let hit = try? JSONDecoder().decode(KeywordHit.self, from: body) { onKeyword?(hit) }
                 case UInt8(ascii: "S"):
                     if let segment = try? JSONDecoder().decode(SegmentEvent.self, from: body) { onSegment?(segment.index, segment.start, segment.text) }
+                case UInt8(ascii: "J"):
+                    if let joined = try? JSONDecoder().decode(JoinedEvent.self, from: body) { onJoined?(joined.first, joined.last, joined.text) }
                 case UInt8(ascii: "T"): onTail?((try? JSONDecoder().decode(JobText.self, from: body))?.text ?? "")
                 case UInt8(ascii: "L"):
                     if let pieces = try? JSONDecoder().decode([TranscriptLine].self, from: body) { onPieces?(pieces) }

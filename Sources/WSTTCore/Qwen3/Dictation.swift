@@ -44,7 +44,8 @@ public final class DictationTake: @unchecked Sendable {
         onPieces: (@Sendable ([TranscriptLine]) -> Void)? = nil,
         keywords: KeywordDetector? = nil,
         onKeyword: (@Sendable (KeywordHit) -> Void)? = nil,
-        onCommit: (@Sendable (SpeechSegment) -> Void)? = nil
+        onCommit: (@Sendable (SpeechSegment) -> Void)? = nil,
+        onJoined: (@Sendable (JoinedSegments) -> Void)? = nil
     ) throws {
         self.engine = engine
         self.language = language
@@ -57,7 +58,7 @@ public final class DictationTake: @unchecked Sendable {
         }
         session = Qwen3Session(
             engine: engine, language: language, keepAudio: diarizer != nil, live: dropsLateSpeech, onPartial: onPartial,
-            onTail: onTail, onSegment: onSegment)
+            onTail: onTail, onSegment: onSegment, onJoined: onJoined)
         var micSamples: AsyncThrowingStream<[Float], Error>?
         var fileBuffers: AsyncThrowingStream<AVAudioPCMBuffer, Error>?
         switch input {

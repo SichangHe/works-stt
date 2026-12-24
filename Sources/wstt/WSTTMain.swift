@@ -78,6 +78,7 @@ struct WSTTMain {
             var request = JobRequest(kind: .record, model: options.model, keywords: try options.keywords.resolve())
             request.input = options.inputPath.map { absolute($0) }
             request.speed = options.inputSpeed
+            request.join = options.join ? true : nil
             let interrupt = InterruptWaiter()
             FileHandle.standardError.write(
                 Data((options.inputPath == nil ? "recording; press Control-C to finish\n" : "streaming input\n").utf8))
@@ -93,6 +94,11 @@ struct WSTTMain {
                 onSegment: { index, start, text in
                     let line = text.replacingOccurrences(of: "\n", with: " ")
                     FileHandle.standardError.write(Data("\nseg: \(index) \(String(format: "%.3f", start)) \(line)\n".utf8))
+                },
+                // The segments FIRST to LAST (as in `seg:`) as one text, without the full stops their cuts made.
+                onJoined: { first, last, text in
+                    let line = text.replacingOccurrences(of: "\n", with: " ")
+                    FileHandle.standardError.write(Data("\njoin: \(first) \(last) \(line)\n".utf8))
                 })
             FileHandle.standardError.write(
                 Data(

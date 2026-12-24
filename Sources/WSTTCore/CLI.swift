@@ -49,6 +49,8 @@ public struct RecordOptions: Equatable, Sendable {
     public let model: ModelOptions
     public let output: OutputOptions
     public let keywords: KeywordOptions
+    /// Neighbouring segments are heard again as one recording and printed as `join:` lines.
+    public let join: Bool
     public var diarize: Bool { model.diarize }
     public var compute: ComputePolicy { model.compute }
 }
@@ -141,7 +143,8 @@ public enum CLIParser {
                     inputSpeed: parsed.speed,
                     model: parsed.model,
                     output: parsed.output,
-                    keywords: parsed.keywords
+                    keywords: parsed.keywords,
+                    join: parsed.join
                 ))
         case "profile-model":
             let parsed = try parseShared(rest, allowsDiarization: false, allowsInput: false)
@@ -160,7 +163,7 @@ public enum CLIParser {
         allowsInput: Bool
     ) throws -> (
         paths: [String], inputPath: String?, speed: Double,
-        model: ModelOptions, output: OutputOptions, keywords: KeywordOptions
+        model: ModelOptions, output: OutputOptions, keywords: KeywordOptions, join: Bool
     ) {
         var paths: [String] = []
         var inputPath: String?
@@ -168,6 +171,7 @@ public enum CLIParser {
         var model = ModelOptions()
         var output = OutputOptions()
         var keywords = KeywordOptions()
+        var join = false
         var index = 0
         while index < arguments.count {
             let argument = arguments[index]
@@ -196,6 +200,8 @@ public enum CLIParser {
                 index += 1
                 guard index < arguments.count else { throw CLIError.missingValue(argument) }
                 inputPath = arguments[index]
+            case "--join" where allowsInput:
+                join = true
             case "--no-kws" where allowsInput:
                 keywords.enabled = false
             case "--keywords" where allowsInput:
@@ -229,7 +235,7 @@ public enum CLIParser {
             }
             index += 1
         }
-        return (paths, inputPath, speed, model, output, keywords)
+        return (paths, inputPath, speed, model, output, keywords, join)
     }
 }
 
@@ -246,6 +252,7 @@ usage:
   wstt transcribe                    live transcript in this terminal (--diarize: per speaker):
                                         space pauses, c copies text since the last copy, a copies all, q quits
   wstt record [--input FILE] [--diarize]    one take in this terminal; Control-C finishes
+              [--join]                      also print `join: FIRST LAST TEXT`: segments heard again as one
          while recording, an on-device spotter prints `kws: WORD t=SECONDS` lines on stderr for the words
          ATTENTION, POTATO, TOMATO, TORNADO: --no-kws, --keywords FILE (default ~/.config/wstt/keywords.txt),
          --kws-threshold 0.25. FILE lines are `▁AT T ENT ION [:boost] [#threshold] @TAG` (BPE pieces)
