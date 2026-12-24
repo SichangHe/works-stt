@@ -39,7 +39,7 @@ public actor MLXEngine: Qwen3Engine {
         guard samples.count >= 3_200 else { return "" }
         let started = Date()
         let audio = MLXArray(samples)
-        let text = SpeechCheck.transcribe(language: language, hint: SpeechCheck.hint(samples: samples.count)) { hint, language in
+        let text = SpeechCheck.transcribe(samples: samples.count, language: language, hint: SpeechCheck.hint(samples: samples.count)) { hint, language in
             DecoderLoop.strip(
                 model.generate(
                     audio: audio, maxTokens: SpeechCheck.tokenLimit(samples: samples.count), context: hint, language: language

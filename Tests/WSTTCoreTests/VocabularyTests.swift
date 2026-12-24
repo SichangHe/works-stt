@@ -31,10 +31,10 @@ final class VocabularyTests: XCTestCase {
     func testEchoOfTheHintIsDecodedAgainWithoutIt() {
         let hint = "Tokio, Arc, jemalloc, poll, polled, ghost code, Verus"
         for echo in ["Tokio, Arc, jemalloc, poll, polled, ghost code, Verus.", "Okay. Arc, jemalloc, poll", "Ghost code, Verus.", "Tokio.", "ghost code"] {
-            XCTAssertEqual(SpeechCheck.transcribe(language: nil, hint: hint) { hint, _ in hint.isEmpty ? "plain" : echo }, "plain", echo)
+            XCTAssertEqual(SpeechCheck.transcribe(samples: 16_000, language: nil, hint: hint) { hint, _ in hint.isEmpty ? "plain" : echo }, "plain", echo)
         }
         for speech in ["", "Tokio polls the Arc.", "In Verus, the ghost code is erased.", "We use Tokio, Arc and jemalloc."] {
-            XCTAssertEqual(SpeechCheck.transcribe(language: nil, hint: hint) { hint, _ in hint.isEmpty ? "plain" : speech }, speech, speech)
+            XCTAssertEqual(SpeechCheck.transcribe(samples: 16_000, language: nil, hint: hint) { hint, _ in hint.isEmpty ? "plain" : speech }, speech, speech)
         }
         XCTAssertFalse(Vocabulary.echoes("", in: "anything"))
         let prose = "Notes about the async runtime Tokio. The executor polls a future, and its waker can wake the queued task."
