@@ -31,7 +31,7 @@ final class JoinedSegmentsTests: XCTestCase {
     /// 8 s of sound and 1 s of silence: one segment.
     private let sentence = (0..<144_000).map { $0 < 128_000 ? 0.2 * sin(Float($0) * 0.1) : 0 }
 
-    private func run(_ sentences: Int, joins: Bool, tail: [Float] = []) async throws -> (segments: [SpeechSegment], joined: [JoinedSegments]) {
+    private func run(_ sentences: Int, joins: Bool, tail: [Float] = [], piece: Int = 1_600) async throws -> (segments: [SpeechSegment], joined: [JoinedSegments]) {
         let log = Log()
         let seen = Seen()
         var onJoined: (@Sendable (JoinedSegments) -> Void)?
@@ -45,10 +45,10 @@ final class JoinedSegmentsTests: XCTestCase {
         let session = Qwen3Session(
             engine: engine, language: nil, keepAudio: false, live: true, onSegment: { seen.add($0.index) }, onJoined: onJoined)
         for _ in 0..<sentences {
-            for start in stride(from: 0, to: sentence.count, by: 1_600) { session.append(Array(sentence[start..<(start + 1_600)])) }
+            for start in stride(from: 0, to: sentence.count, by: piece) { session.append(Array(sentence[start..<min(sentence.count, start + piece)])) }
             try await Task.sleep(for: .milliseconds(200))
         }
-        for start in stride(from: 0, to: tail.count, by: 1_600) { session.append(Array(tail[start..<min(tail.count, start + 1_600)])) }
+        for start in stride(from: 0, to: tail.count, by: piece) { session.append(Array(tail[start..<min(tail.count, start + piece)])) }
         try await Task.sleep(for: .milliseconds(200))
         return (try await session.finish(), log.all)
     }
@@ -72,6 +72,25 @@ final class JoinedSegmentsTests: XCTestCase {
         XCTAssertEqual(talking.joined.map { [$0.first, $0.last] }, [[0, 1]])
     }
 
+    func testSpeechInShortPiecesCounts() async throws {
+        let talking = try await run(2, joins: true, tail: Array(sentence[..<32_000]), piece: 1_365)
+        XCTAssertEqual(talking.joined.map { [$0.first, $0.last] }, [[0, 1]])
+    }
+
+    func testNothingIsSentAfterTheAnswer() {
+        var fds: [Int32] = [0, 0]
+        XCTAssertEqual(pipe(&fds), 0)
+        let connection = JobConnection(fd: fds[1])
+        connection.send("P", JobText(text: "a"))
+        connection.send("D", JobText(text: "b"))
+        connection.send("J", JobText(text: "c"))
+        close(fds[1])
+        var bytes = [UInt8](repeating: 0, count: 1_000)
+        let count = read(fds[0], &bytes, bytes.count)
+        close(fds[0])
+        XCTAssertEqual(String(decoding: bytes[..<max(0, count)], as: UTF8.self), "P {\"text\":\"a\"}\nD {\"text\":\"b\"}\n")
+    }
+
     func testARecordingIsNotCutAtAnEarlyPause() async throws {
         for (recorded, count) in [(true, 1), (false, 2)] {
             let session = Qwen3Session(
@@ -87,6 +106,7 @@ final class JoinedSegmentsTests: XCTestCase {
         guard case .transcribe(let options) = try CLIParser.parse(["transcribe", "a.wav", "--background"]) else { return XCTFail("transcribe expected") }
         XCTAssertTrue(options.background)
         XCTAssertThrowsError(try CLIParser.parse(["record", "--background"]))
+        XCTAssertThrowsError(try CLIParser.parse(["transcribe", "--background"]))
     }
 
     func testOneSegmentOrNoReaderJoinsNothing() async throws {

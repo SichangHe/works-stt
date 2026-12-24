@@ -159,13 +159,19 @@ public actor DictationService {
         switch request.kind {
         case .transcribe:
             let models = try await diarizer?.value
-            let documents = try await ConcurrentProcessor.map(request.paths) { path in
-                if request.background == true {
-                    return try await Qwen3Runtime.transcribeInTurns(
-                        path: path, engineTask: engine, language: request.language, wanted: { connection.isOpen })
+            var documents: [TranscriptDocument] = []
+            if request.background == true {
+                // One after the other: files that take turns with each other would all be in memory at once.
+                for path in request.paths {
+                    documents.append(
+                        try await Qwen3Runtime.transcribeInTurns(
+                            path: path, engineTask: engine, language: request.language, wanted: { connection.isOpen }))
                 }
-                return try await Qwen3Runtime.transcribeFile(
-                    path: path, engineTask: engine, diarizer: models, language: request.language)
+            } else {
+                documents = try await ConcurrentProcessor.map(request.paths) { path in
+                    try await Qwen3Runtime.transcribeFile(
+                        path: path, engineTask: engine, diarizer: models, language: request.language)
+                }
             }
             var result = JobResult()
             result.files = zip(request.paths, documents).map {

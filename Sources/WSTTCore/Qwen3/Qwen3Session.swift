@@ -32,6 +32,7 @@ public final class Qwen3Session: @unchecked Sendable {
     private static let maxJoined = 20 * rate
     /// Segments are heard again only after this much new speech, so a take that ends at a pause never waits for it.
     private static let speechBeforeJoin = rate
+    private static let partialGapWhileJoining = 1.0
     /// How long live work may wait in the engine queue before it is dropped.
     static let liveLagBudget: TimeInterval = 4
     private static let partialInterval: TimeInterval = 0.75   // 🧑 2026-12-14 commands started ~4 s late: an utterance ends on a repeated partial, so partials come twice as often
@@ -54,6 +55,8 @@ public final class Qwen3Session: @unchecked Sendable {
     private var noiseFloor: Float = 0.05
     private var partialTask: Task<Void, Never>?
     private var lastPartial = Date.distantPast
+    private var partialEnded = Date.distantPast
+    private var joining = false
     private var total = 0
     /// The newest segments as one recording, as many as fit in `maxJoined`; kept only for `onJoined`.
     private var joined: (first: Int, audio: [Float])?
@@ -102,6 +105,8 @@ public final class Qwen3Session: @unchecked Sendable {
         let wantsPartial =
             (onPartial != nil || onTail != nil) && partialTask == nil && pending.count >= Self.rate
             && Date().timeIntervalSince(lastPartial) >= Self.partialInterval
+            // Partials of long audio follow each other without a gap, and a join gives way to all of them.
+            && (!joining || Date().timeIntervalSince(partialEnded) >= Self.partialGapWhileJoining)
         if wantsPartial { startPartial() }
         lock.unlock()
     }
@@ -144,6 +149,9 @@ public final class Qwen3Session: @unchecked Sendable {
             if rms >= max(0.006, noiseFloor * 3) { newSpeech += frame }
             index += frame
         }
+        // Too short to lower the noise floor, but speech all the same: a 44.1 kHz file arrives in 93 ms pieces.
+        let rest = samples[index...]
+        if Self.rms(rest) >= max(0.006, noiseFloor * 3) { newSpeech += rest.count }
     }
 
     private static func rms(_ slice: ArraySlice<Float>) -> Float {
@@ -229,20 +237,28 @@ public final class Qwen3Session: @unchecked Sendable {
     /// pauses, and at 3 of 17 when it heard both sides as one recording (AMI meetings, 2026-12-24).
     /// Waits until each of the segments was announced with its own text.
     private func startJoin() {
-        guard let onJoined, let join = waitingJoin, newSpeech >= Self.speechBeforeJoin,
+        guard let onJoined, !joining, let join = waitingJoin, newSpeech >= Self.speechBeforeJoin,
             (join.first...join.last).allSatisfy({ announced.contains($0) })
         else { return }
         waitingJoin = nil
+        joining = true
         let engine = self.engine
         let language = self.language
         let wanted: @Sendable () -> Bool = { [weak self] in self?.isDraining == false }
-        Task.detached(priority: .utility) {
+        Task.detached(priority: .utility) { [weak self] in
+            defer { self?.joinEnded() }
             guard let text = try? await engine.value.transcribeInTurns(
                     join.audio, language: language, wanted: wanted),
                 !text.isEmpty, wanted()
             else { return }
             onJoined(JoinedSegments(first: join.first, last: join.last, text: text))
         }
+    }
+
+    private func joinEnded() {
+        lock.lock()
+        joining = false
+        lock.unlock()
     }
 
     private var isDraining: Bool {
@@ -279,6 +295,7 @@ public final class Qwen3Session: @unchecked Sendable {
     private func clearPartial() {
         lock.lock()
         partialTask = nil
+        partialEnded = Date()
         lock.unlock()
     }
 }

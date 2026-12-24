@@ -129,7 +129,10 @@ public enum CLIParser {
         case "transcribe":
             let parsed = try parseShared(rest, allowsDiarization: true, allowsInput: false)
             // No files: live transcript of the microphone in this terminal.
-            if parsed.paths.isEmpty { return .live(parsed.model) }
+            if parsed.paths.isEmpty {
+                guard !parsed.background else { throw CLIError.missingInput("transcribe --background") }
+                return .live(parsed.model)
+            }
             return .transcribe(
                 TranscribeOptions(
                     paths: parsed.paths,

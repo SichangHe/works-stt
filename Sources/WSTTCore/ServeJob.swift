@@ -67,6 +67,7 @@ struct JoinedEvent: Codable {
 final class JobConnection: @unchecked Sendable {
     let fd: Int32
     private let lock = NSLock()
+    private var answered = false
     init(fd: Int32) { self.fd = fd }
 
     /// False once the client is gone.
@@ -81,6 +82,9 @@ final class JobConnection: @unchecked Sendable {
         let bytes = Array((tag + " ").utf8) + Array(json) + [10]
         lock.lock()
         defer { lock.unlock() }
+        // After the answer the descriptor is closed, and its number may belong to another client.
+        guard !answered else { return }
+        answered = tag == "D" || tag == "E"
         var offset = 0
         while offset < bytes.count {
             let written = bytes[offset...].withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
