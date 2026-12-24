@@ -253,8 +253,10 @@ usage:
   wstt profile-model MODEL.mlmodelc... [--compute ane|gpu|cpu|all]
   wstt doctor
 
-options: --model 1.7b|0.6b  --language CODE (default: detect)  --compute ane|gpu|cpu|all
+options: --model 1.7b|0.6b  --language CODE|LIST (default: detect)  --compute ane|gpu|cpu|all
          --no-clipboard  -o PATH  --input-speed N (record --input pacing, default 1)
+         --language en forces English. --language en,zh lists the languages you speak, the usual one first:
+         audio heard as any other language, or as a few words of a later one, is decoded again as the first.
 
 Bind `wstt toggle` to a key with any hotkey tool (Shortcuts, skhd, Raycast, Hammerspoon,
 BetterTouchTool). The first `toggle` starts `serve` in the background if it is not running.

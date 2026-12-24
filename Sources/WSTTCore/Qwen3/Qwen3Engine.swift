@@ -113,11 +113,14 @@ public actor CoreMLEngine: Qwen3Engine {
         let (audio, tokenCount) = try encode(features.values, frames: features.frames)
         let t2 = clock.now
         var steps = 0
-        let text = try SpeechCheck.transcribe(language: language, hint: SpeechCheck.hint(samples: samples.count)) { hint, language in
+        let text = try LanguageChoice(language).transcribe(hint: SpeechCheck.hint(samples: samples.count)) { hint, language in
             let ids = try generate(audio: audio, tokenCount: tokenCount, language: language, hint: hint, limit: SpeechCheck.tokenLimit(samples: samples.count))
             steps += ids.count
-            let body = ids.firstIndex(of: config.asrText).map { ids[($0 + 1)...] } ?? ids[...]
-            return DecoderLoop.strip(tokenizer.decode(Array(body)).trimmingCharacters(in: .whitespacesAndNewlines))
+            // Detecting, the model writes `language NAME<asr_text>TEXT`; with a forced language that head is part of the prompt.
+            let marker = ids.firstIndex(of: config.asrText)
+            let head = tokenizer.decode(Array(ids[..<(marker ?? 0)])).trimmingCharacters(in: .whitespacesAndNewlines)
+            let body = tokenizer.decode(Array(ids[(marker.map { $0 + 1 } ?? 0)...])).trimmingCharacters(in: .whitespacesAndNewlines)
+            return (DecoderLoop.strip(body), head.hasPrefix("language ") ? String(head.dropFirst("language ".count)) : nil)
         }
         if Self.trace {
             let t3 = clock.now

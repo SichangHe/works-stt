@@ -39,6 +39,8 @@ Second server: set `WSTT_SOCKET=/path/x.sock` for both the server and its client
 
 Common options: `--diarize` (speaker labels; off by default), `--no-clipboard`, `-o FILE`, `--language en` (default: detect), `--model 1.7b|0.6b`.
 
+Languages: with detection, a short word alone can come out in a language you do not speak. `--language en,zh` lists the languages you speak, the usual one first: audio heard as any other language, or as three words or fewer of a later language in the list, is decoded again as the first.
+
 ## how it works
 
 - Model: Qwen3-ASR 1.7B (Alibaba Qwen team, Apache-2.0), in a Core ML conversion by Raymond Chin pinned by commit. See [docs/model-choice.md](docs/model-choice.md) for the leaderboard evidence and the risks of that choice.
