@@ -31,9 +31,18 @@ enum SpeechCheck {
         return !words.isEmpty && words.allSatisfy { fillers.contains(String($0)) || $0.range(of: drawnOut, options: .regularExpression) != nil }
     }
 
-    /// Audio too long for a spoken command with a word a second at most: a sound, or a word between pauses.
+    /// Spoken commands, which must stay fast also after some silence; no sound was ever written as one of them.
+    private static let commands: Set<String> = [
+        "attention", "back", "cancel", "delete", "no", "potato", "restart", "send", "start", "stop", "tomato", "tornado", "undo", "yes",
+    ]
+
+    /// Audio too long for a quick command with a word a second at most: a sound, or a word between pauses.
     static func isSparse(_ text: String, samples: Int) -> Bool {
-        samples >= hintMinimumSamples && text.split(whereSeparator: \.isWhitespace).count <= samples / 16_000
+        guard samples >= hintMinimumSamples else { return false }
+        let words = text.lowercased().split { !($0.isLetter || $0.isNumber) }
+        if words.allSatisfy({ commands.contains(String($0)) }) { return false }
+        let unspaced = text.unicodeScalars.filter { $0.value >= 0x3040 && $0.properties.isAlphabetic }.count   // Chinese and Japanese have no spaces
+        return max(words.count, unspaced) <= samples / 16_000
     }
 
     /// `decode(hint, language)`. On a sound that is not speech the model can write out the hint it was given (a 4 s clip

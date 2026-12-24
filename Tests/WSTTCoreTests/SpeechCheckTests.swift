@@ -25,7 +25,9 @@ final class SpeechCheckTests: XCTestCase {
 
     func testFewWordsInLongAudioAreCheckedAgain() {
         XCTAssertEqual(run("The mouse.", detected: "", samples: 80_000).text, "")
-        XCTAssertEqual(run("Stop.", detected: "停。", samples: 80_000).text, "Stop.")
+        XCTAssertEqual(run("Paris.", detected: "巴黎。", samples: 80_000).text, "Paris.")
+        XCTAssertTrue(run("Stop.", detected: "", samples: 80_000) == ("Stop.", 1))
+        XCTAssertEqual(run("请重新启动那台小服务器。", detected: "", language: "zh", samples: 80_000).decodes, 1)
         XCTAssertEqual(run("Please restart the small server now.", detected: "", samples: 80_000).decodes, 1)
     }
 
