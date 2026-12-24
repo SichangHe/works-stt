@@ -27,8 +27,10 @@ public final class Qwen3Session: @unchecked Sendable {
     private static let rate = 16_000
     private let maxSegment: Int
     private static let pauseMinimum = 8 * rate
-    /// The most audio heard again as one: the engines take about 30 s.
-    private static let maxJoined = 28 * rate
+    /// The most audio heard again as one: a decode cannot be interrupted, and the next one waits for it.
+    private static let maxJoined = 20 * rate
+    /// Segments are heard again only after this much new speech, so a take that ends at a pause never waits for it.
+    private static let speechBeforeJoin = rate
     /// A joined decode that would wait longer than this is dropped: newer speech matters more.
     private static let joinedPatience: TimeInterval = 0.5
     /// How long live work may wait in the engine queue before it is dropped.
@@ -56,6 +58,12 @@ public final class Qwen3Session: @unchecked Sendable {
     private var total = 0
     /// The newest segments as one recording, as many as fit in `maxJoined`; kept only for `onJoined`.
     private var joined: (first: Int, audio: [Float])?
+    /// `joined` when it has two segments or more and was not heard yet.
+    private var waitingJoin: (first: Int, last: Int, audio: [Float])?
+    /// Samples above the noise since the last segment.
+    private var newSpeech = 0
+    /// Segments whose text was given to `onSegment`.
+    private var announced: Set<Int> = []
     private var draining = false
 
     public init(
@@ -89,6 +97,7 @@ public final class Qwen3Session: @unchecked Sendable {
         if keepAudio { all.append(contentsOf: samples) }
         updateNoiseFloor(samples)
         while let cut = nextCut() { commit(upTo: cut) }
+        startJoin()
         let wantsPartial =
             (onPartial != nil || onTail != nil) && partialTask == nil && pending.count >= Self.rate
             && Date().timeIntervalSince(lastPartial) >= Self.partialInterval
@@ -131,6 +140,7 @@ public final class Qwen3Session: @unchecked Sendable {
         while index + frame <= samples.count {
             let rms = Self.rms(samples[index..<(index + frame)])
             noiseFloor = min(noiseFloor, max(rms, 1e-4))
+            if rms >= max(0.006, noiseFloor * 3) { newSpeech += frame }
             index += frame
         }
     }
@@ -178,7 +188,8 @@ public final class Qwen3Session: @unchecked Sendable {
         let engine = self.engine
         let language = self.language
         let onSegment = self.onSegment
-        let whole = final ? nil : extendJoined(with: audio, index: index)
+        if !final { extendJoined(with: audio, index: index) }
+        newSpeech = 0
         let droppable = live && !final   // the take's last segment is the newest audio: always kept
         tasks.append(
             Task.detached(priority: .userInitiated) { [weak self] in
@@ -192,33 +203,44 @@ public final class Qwen3Session: @unchecked Sendable {
                 self?.recordFinished(index, text)
                 let segment = SpeechSegment(startSample: start, endSample: start + audio.count, text: text, index: index)
                 onSegment?(segment)
-                if let whole, !text.isEmpty { self?.hearJoined(whole.audio, first: whole.first, last: index, engine: loaded) }
+                self?.recordAnnounced(index)
                 return segment
             })
     }
 
-    /// Adds a segment to the recording of its neighbours; nil when there is nothing to join it with.
-    private func extendJoined(with audio: [Float], index: Int) -> (first: Int, audio: [Float])? {
-        guard onJoined != nil else { return nil }
+    private func recordAnnounced(_ index: Int) {
+        lock.lock()
+        announced.insert(index)
+        lock.unlock()
+    }
+
+    private func extendJoined(with audio: [Float], index: Int) {
+        guard onJoined != nil else { return }
         if let before = joined, before.audio.count + audio.count <= Self.maxJoined {
             joined = (before.first, before.audio + audio)
-            return joined
+            waitingJoin = (before.first, index, before.audio + audio)
+        } else {
+            joined = (index, audio)
         }
-        joined = (index, audio)
-        return nil
     }
 
     /// The model ends every segment with a full stop, also where the speaker only paused to think: at 17 of 18 such
     /// pauses, and at 3 of 17 when it heard both sides as one recording (AMI meetings, 2026-12-24).
-    /// Runs beside the take, never for its last segment, so stopping does not wait for a new one.
-    private func hearJoined(_ audio: [Float], first: Int, last: Int, engine: any Qwen3Engine) {
+    /// Waits until each of the segments was announced with its own text.
+    private func startJoin() {
+        guard let onJoined, let join = waitingJoin, newSpeech >= Self.speechBeforeJoin,
+            (join.first...join.last).allSatisfy({ announced.contains($0) })
+        else { return }
+        waitingJoin = nil
+        let engine = self.engine
+        let language = self.language
         Task.detached(priority: .utility) { [weak self] in
-            guard let self, !self.isDraining else { return }
             let deadline = Date().addingTimeInterval(Self.joinedPatience)
-            guard let text = try? await engine.transcribe(audio, language: self.language, unlessStaleAt: deadline),
-                !text.isEmpty, !self.isDraining
+            guard self?.isDraining == false,
+                let text = try? await engine.value.transcribe(join.audio, language: language, unlessStaleAt: deadline),
+                !text.isEmpty, self?.isDraining == false
             else { return }
-            self.onJoined?(JoinedSegments(first: first, last: last, text: text))
+            onJoined(JoinedSegments(first: join.first, last: join.last, text: text))
         }
     }
 

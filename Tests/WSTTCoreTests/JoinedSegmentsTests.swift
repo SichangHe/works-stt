@@ -18,17 +18,31 @@ final class JoinedSegmentsTests: XCTestCase {
         var all: [JoinedSegments] { lock.lock(); defer { lock.unlock() }; return items }
     }
 
-    /// 9 s of sound and 1 s of silence: one segment.
-    private let sentence = (0..<160_000).map { $0 < 144_000 ? 0.2 * sin(Float($0) * 0.1) : 0 }
+    private final class Seen: @unchecked Sendable {
+        private let lock = NSLock()
+        private var indexes: Set<Int> = []
+        func add(_ index: Int) { lock.lock(); indexes.insert(index); lock.unlock() }
+        func has(_ range: ClosedRange<Int>) -> Bool { lock.lock(); defer { lock.unlock() }; return range.allSatisfy { indexes.contains($0) } }
+    }
 
-    private func run(_ sentences: Int, joins: Bool) async throws -> (segments: [SpeechSegment], joined: [JoinedSegments]) {
+    /// 8 s of sound and 1 s of silence: one segment.
+    private let sentence = (0..<144_000).map { $0 < 128_000 ? 0.2 * sin(Float($0) * 0.1) : 0 }
+
+    private func run(_ sentences: Int, joins: Bool, tail: [Float] = []) async throws -> (segments: [SpeechSegment], joined: [JoinedSegments]) {
         let log = Log()
+        let seen = Seen()
         let session = Qwen3Session(
-            engine: Task { Engine() }, language: nil, keepAudio: false, live: true, onJoined: joins ? { log.add($0) } : nil)
+            engine: Task { Engine() }, language: nil, keepAudio: false, live: true, onSegment: { seen.add($0.index) },
+            onJoined: joins ? { join in
+                XCTAssertTrue(seen.has(join.first...join.last), "a join came before its segments")
+                log.add(join)
+            } : nil)
         for _ in 0..<sentences {
             for start in stride(from: 0, to: sentence.count, by: 1_600) { session.append(Array(sentence[start..<(start + 1_600)])) }
             try await Task.sleep(for: .milliseconds(200))
         }
+        for start in stride(from: 0, to: tail.count, by: 1_600) { session.append(Array(tail[start..<min(tail.count, start + 1_600)])) }
+        try await Task.sleep(for: .milliseconds(200))
         return (try await session.finish(), log.all)
     }
 
@@ -38,8 +52,17 @@ final class JoinedSegmentsTests: XCTestCase {
         XCTAssertEqual(joined.first.map { [$0.first, $0.last] }, [0, 1])
         for join in joined {
             XCTAssertLessThan(join.first, join.last)
-            XCTAssertLessThanOrEqual(Int(join.text.split(separator: " ")[0])!, 28)
+            XCTAssertLessThanOrEqual(Int(join.text.split(separator: " ")[0])!, 20)
         }
+    }
+
+    func testAJoinWaitsForNewSpeech() async throws {
+        let silent = try await run(2, joins: true, tail: [Float](repeating: 0, count: 48_000))
+        XCTAssertEqual(silent.joined, [])
+        let short = try await run(2, joins: true, tail: Array(sentence[..<8_000]))
+        XCTAssertEqual(short.joined, [])
+        let talking = try await run(2, joins: true, tail: Array(sentence[..<32_000]))
+        XCTAssertEqual(talking.joined.map { [$0.first, $0.last] }, [[0, 1]])
     }
 
     func testOneSegmentOrNoReaderJoinsNothing() async throws {
