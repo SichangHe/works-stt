@@ -77,6 +77,17 @@ final class JoinedSegmentsTests: XCTestCase {
         XCTAssertEqual(talking.joined.map { [$0.first, $0.last] }, [[0, 1]])
     }
 
+    func testShortPiecesAreCutAtAPauseToo() async throws {
+        // Silence, then speech at a normal level with its only pause after 10 s.
+        let speech = (0..<240_000).map { $0 < 8_000 || (160_000..<176_000).contains($0) ? 0 : 0.1 * sin(Float($0) * 0.1) }
+        for piece in [320, 1_365, 1_600, 4_096] {
+            let session = Qwen3Session(engine: Task<any Qwen3Engine, Error> { Engine() }, language: nil, keepAudio: false, live: true)
+            for start in stride(from: 0, to: speech.count, by: piece) { session.append(Array(speech[start..<min(speech.count, start + piece)])) }
+            let first = try await session.finish()[0]
+            XCTAssertTrue((168_000...176_000).contains(first.endSample), "pieces of \(piece): cut at \(first.endSample)")
+        }
+    }
+
     func testNothingIsSentAfterTheAnswer() {
         var fds: [Int32] = [0, 0]
         XCTAssertEqual(pipe(&fds), 0)

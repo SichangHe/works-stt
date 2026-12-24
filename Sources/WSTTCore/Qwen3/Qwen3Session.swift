@@ -53,6 +53,8 @@ public final class Qwen3Session: @unchecked Sendable {
     private var tasks: [Task<SpeechSegment, Error>] = []
     private var finished: [Int: String] = [:]
     private var noiseFloor: Float = 0.05
+    /// The last samples, fewer than one frame, that `noiseFloor` has not seen yet.
+    private var unmeasured: [Float] = []
     private var partialTask: Task<Void, Never>?
     private var lastPartial = Date.distantPast
     private var partialEnded = Date.distantPast
@@ -140,18 +142,19 @@ public final class Qwen3Session: @unchecked Sendable {
 
     // MARK: locked helpers
 
+    /// Whole 0.1 s frames, also when audio arrives in shorter pieces (85 ms for 4096 samples at 48 kHz): the floor would
+    /// stay at its first value, speech would count as a pause, and a segment would end in mid-word after 8 s.
     private func updateNoiseFloor(_ samples: [Float]) {
         let frame = Self.rate / 10
+        unmeasured.append(contentsOf: samples)
         var index = 0
-        while index + frame <= samples.count {
-            let rms = Self.rms(samples[index..<(index + frame)])
+        while index + frame <= unmeasured.count {
+            let rms = Self.rms(unmeasured[index..<(index + frame)])
             noiseFloor = min(noiseFloor, max(rms, 1e-4))
             if rms >= max(0.006, noiseFloor * 3) { newSpeech += frame }
             index += frame
         }
-        // Too short to lower the noise floor, but speech all the same: a 44.1 kHz file arrives in 93 ms pieces.
-        let rest = samples[index...]
-        if Self.rms(rest) >= max(0.006, noiseFloor * 3) { newSpeech += rest.count }
+        unmeasured.removeFirst(index)
     }
 
     private static func rms(_ slice: ArraySlice<Float>) -> Float {
