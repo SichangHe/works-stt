@@ -154,6 +154,10 @@ public enum MicrophonePermission {
         case .authorized:
             return
         case .notDetermined:
+            // macOS ties the permission to the exact binary of an ad hoc signed program, so it asks again after an update.
+            MicrophoneCapture.log("macOS asks for the microphone permission; waiting for the answer to its dialog")
+            let asked = Date()
+            defer { MicrophoneCapture.log(String(format: "the permission dialog took %.1f s", Date().timeIntervalSince(asked))) }
             guard await AVCaptureDevice.requestAccess(for: .audio) else {
                 throw RecorderError.microphonePermissionDenied("the permission request was refused")
             }
