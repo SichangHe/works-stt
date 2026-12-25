@@ -105,6 +105,22 @@ final class JoinedSegmentsTests: XCTestCase {
         }
     }
 
+    func testQuietSpeechIsNotAPause() async throws {
+        // Syllables over room noise, one pause after 10 s; as loud as usual, and as quiet as some microphones give it.
+        for gain: Float in [1, 0.1, 0.03] {
+            let audio = (0..<224_000).map { i -> Float in
+                let noise = Float((i * 7919) % 201 - 100) * 0.00002
+                let silent = i < 8_000 || (160_000..<176_000).contains(i) || i % 4_800 > 4_000
+                let voice: Float = silent ? 0 : 0.1 * sin(Float(i) * 0.1)
+                return gain * (noise + voice)
+            }
+            let session = Qwen3Session(engine: Task<any Qwen3Engine, Error> { Engine() }, language: nil, keepAudio: false, live: true)
+            for start in stride(from: 0, to: audio.count, by: 1_600) { session.append(Array(audio[start..<(start + 1_600)])) }
+            let first = try await session.finish()[0]
+            XCTAssertTrue((166_000...176_000).contains(first.endSample), "gain \(gain): cut at \(first.endSample)")
+        }
+    }
+
     func testNothingIsSentAfterTheAnswer() {
         var fds: [Int32] = [0, 0]
         XCTAssertEqual(pipe(&fds), 0)

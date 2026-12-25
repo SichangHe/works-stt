@@ -153,10 +153,33 @@ public final class Qwen3Session: @unchecked Sendable {
         while index + frame <= unmeasured.count {
             let rms = Self.rms(unmeasured[index..<(index + frame)])
             noiseFloor = min(noiseFloor, max(rms, 1e-4))
-            if rms >= max(0.006, noiseFloor * 3) { newSpeech += frame }
+            // Five times the noise at least: room noise that rises a little is not new speech.
+            if rms >= max(quietLimit(), min(max(0.006, noiseFloor * 3), noiseFloor * 5)) { newSpeech += frame }
             index += frame
         }
         unmeasured.removeFirst(index)
+    }
+
+    /// Loudness below which audio is a pause. The fixed limit alone took quiet speech for one pause (live takes
+    /// were cut every 8.00 s, 2026-12-24), so next to speech the limit stays well below the loudness of that speech.
+    private func quietLimit() -> Float {
+        let usual = max(0.006, noiseFloor * 3)
+        let level = speechLevel()
+        guard level >= noiseFloor * 2 else { return usual }   // steady noise or silence, no speech to compare with
+        return min(usual, max((noiseFloor * level).squareRoot(), level * 0.2))
+    }
+
+    /// The loudness that a tenth of the 0.1 s frames of the last 8 s exceed.
+    private func speechLevel() -> Float {
+        let frame = Self.rate / 10
+        var levels: [Float] = []
+        var end = pending.count
+        while end >= frame, levels.count < 80 {
+            levels.append(Self.rms(pending[(end - frame)..<end]))
+            end -= frame
+        }
+        guard !levels.isEmpty else { return 0 }
+        return levels.sorted()[levels.count * 9 / 10]
     }
 
     private static func rms(_ slice: ArraySlice<Float>) -> Float {
@@ -185,13 +208,22 @@ public final class Qwen3Session: @unchecked Sendable {
         }
         if pending.count >= pauseMinimum {
             let tail = Self.rate / 2
-            let threshold = max(0.006, noiseFloor * 3)
-            if Self.rms(pending[(pending.count - tail)...]) < threshold { return pending.count }
+            if Self.rms(pending[(pending.count - tail)...]) < quietLimit() { return pending.count }
         }
         return nil
     }
 
     private func commit(upTo cut: Int, final: Bool = false) {
+        if live {   // numbers only: they tell a cut at a pause from one in mid-speech
+            let tail = pending[max(0, cut - Self.rate / 2)..<cut]
+            FileHandle.standardError.write(
+                Data(
+                    String(
+                        format: "segment %d: %.2f s, %@; loudness: noise %.4f, speech %.4f, end %.4f, pause below %.4f\n", tasks.count,
+                        Double(cut) / Double(Self.rate), final ? "end of the take" : cut < maxSegment && pending.count < maxSegment ? "at a pause" : "at the length limit",
+                        noiseFloor, speechLevel(), Self.rms(tail), quietLimit()
+                    ).utf8))
+        }
         let audio = Array(pending[0..<cut])
         pending.removeFirst(cut)
         let start = pendingStart
