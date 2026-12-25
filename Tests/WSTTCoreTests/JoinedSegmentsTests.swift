@@ -215,6 +215,17 @@ final class JoinedSegmentsTests: XCTestCase {
         XCTAssertEqual(order.all, (0..<order.all.count).map(String.init))
     }
 
+    func testNoWordsAreMadeOfRoomNoise() async throws {
+        for (live, gain): (Bool, Float) in [(true, 1), (true, 4), (false, 1)] {   // the engine answers any audio with words
+            let session = Qwen3Session(
+                engine: Task<any Qwen3Engine, Error> { Counting() }, language: nil, keepAudio: false, live: live, onTail: { _ in })
+            let steady = (0..<320_000).map { gain * 0.0012 * sin(Float($0) * 0.1) }
+            try await feed(session, steady, pause: 2)
+            let segments = try await session.finish()
+            XCTAssertEqual(segments, [], "live \(live), gain \(gain)")
+        }
+    }
+
     func testAQuietWordAfterSilenceIsHeard() async throws {
         for (gain, spotted): (Float, Bool) in [(0.03, false), (0.0005, true)] {
             let counting = Counting()

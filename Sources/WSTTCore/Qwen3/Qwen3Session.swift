@@ -89,6 +89,8 @@ public final class Qwen3Session: @unchecked Sendable {
     static let liveLagBudget: TimeInterval = 4
     /// Silence at the end of a partial that shows its last word was over.
     private static let heardPause = rate / 5
+    /// 0.1 s frames after which the quietest tenth tells the noise of the room.
+    private static let framesToKnowRoom = 20
     /// Kept of a silent piece: a word may begin softly in it, or be spotted a little later.
     private static let keptSilence = rate * 3 / 2
     private static let partialInterval: TimeInterval = 0.75   // 🧑 2026-12-14 commands started ~4 s late: an utterance ends on a repeated partial, so partials come twice as often
@@ -127,6 +129,7 @@ public final class Qwen3Session: @unchecked Sendable {
     private var measured = 0
     /// End of the newest sound that may be speech, in samples of the take.
     private var lastSound = 0
+    private var lastSpotted = 0
     private var partialNumber = 0
     private var lastPartial = Date.distantPast
     private var partialEnded = Date.distantPast
@@ -208,7 +211,10 @@ public final class Qwen3Session: @unchecked Sendable {
     /// second before, that was the word, and it needs no second hearing.
     public func wordSpotted(at: Int) {
         lock.lock()
-        if lastSound < at - Self.rate { lastSound = min(at, total) }
+        if lastSound < at - Self.rate {
+            lastSpotted = min(at, total)
+            lastSound = lastSpotted
+        }
         lock.unlock()
     }
 
@@ -253,7 +259,11 @@ public final class Qwen3Session: @unchecked Sendable {
             measured += frame
             levels.append(rms)
             if levels.count > 100 { levels.removeFirst() }
-            if rms >= soundLimit() { lastSound = measured }
+            if rms >= soundLimit() { lastSound = max(lastSound, measured) }
+            if measured == Self.framesToKnowRoom * frame {   // the start was judged without knowing the room: judge it again
+                let limit = soundLimit()
+                lastSound = max(lastSpotted, ((levels.lastIndex { $0 >= limit } ?? -1) + 1) * frame)
+            }
             // Five times the noise at least: room noise that rises a little is not new speech.
             if rms >= max(quietLimit(), min(max(0.006, noiseFloor * 3), noiseFloor * 5)) { newSpeech += frame }
             index += frame
@@ -264,10 +274,12 @@ public final class Qwen3Session: @unchecked Sendable {
     /// Loudness from which a 0.1 s frame may hold speech and is worth the model's work. In silence the model ran without
     /// a break before: 87 % of an M3's GPU (2026-12-25). Speech there was 0.014 to 0.11, the room 0.0005 to 0.0013.
     /// Lower than `quietLimit`, as a mistake here loses words: sound far above the quietest tenth of the last 10 s also
-    /// counts, for quiet microphones.
+    /// counts, for quiet microphones. In a louder room its steady noise does not count.
+    /// From noise alone the model writes sentences ("So, I'm going to go to the bathroom.").
     private func soundLimit() -> Float {
-        guard levels.count >= 20 else { return 0.0005 }
-        return min(0.002, max(0.0005, 4 * levels.sorted()[levels.count / 10]))
+        guard levels.count >= Self.framesToKnowRoom else { return 0.0005 }
+        let room = levels.sorted()[levels.count / 10]
+        return max(min(0.002, max(0.0005, 4 * room)), min(0.006, 1.5 * room))
     }
 
     private var hasSound: Bool { lastSound > pendingStart }
@@ -336,14 +348,15 @@ public final class Qwen3Session: @unchecked Sendable {
         if pending.count >= pauseMinimum {
             let tail = Self.rate / 2
             if Self.rms(pending[(pending.count - tail)...]) < quietLimit() {
-                return live && !hasSound ? pending.count - Self.keptSilence : pending.count
+                return !recorded && !hasSound ? pending.count - Self.keptSilence : pending.count
             }
         }
         return nil
     }
 
     private func commit(upTo cut: Int, final: Bool = false) {
-        let silent = live && !final && !hasSound
+        // A take without any sound is decoded once, in case the microphone is quieter than all of the above.
+        let silent = !recorded && !hasSound && (!final || (live ? levels.count >= Self.framesToKnowRoom : !tasks.isEmpty))
         if !recorded {   // numbers only: they tell a cut at a pause from one in mid-speech
             let tail = pending[max(0, cut - Self.rate / 2)..<cut]
             FileHandle.standardError.write(
