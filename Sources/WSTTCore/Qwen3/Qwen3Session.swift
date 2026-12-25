@@ -87,6 +87,8 @@ public final class Qwen3Session: @unchecked Sendable {
     private static let partialGapWhileJoining = 1.0
     /// How long live work may wait in the engine queue before it is dropped.
     static let liveLagBudget: TimeInterval = 4
+    /// Silence at the end of a partial that shows its last word was over.
+    private static let heardPause = rate / 5
     private static let partialInterval: TimeInterval = 0.75   // 🧑 2026-12-14 commands started ~4 s late: an utterance ends on a repeated partial, so partials come twice as often
 
     private let engine: Task<any Qwen3Engine, Error>
@@ -109,7 +111,11 @@ public final class Qwen3Session: @unchecked Sendable {
     private var firstAudio: Date?
     /// The last samples, fewer than one frame, that `noiseFloor` has not seen yet.
     private var unmeasured: [Float] = []
-    private var partialTask: Task<Void, Never>?
+    private var partialTask: Task<String?, Never>?
+    /// The newest partial of the unfinished segment: the text of its first `count` samples. When only a pause follows
+    /// them, it is the segment's text too, and the segment needs no decoding of its own.
+    private var heard: (count: Int, text: Task<String?, Never>)?
+    private var partialNumber = 0
     private var lastPartial = Date.distantPast
     private var partialEnded = Date.distantPast
     private var joining = false
@@ -162,12 +168,17 @@ public final class Qwen3Session: @unchecked Sendable {
         updateNoiseFloor(samples)
         while let cut = nextCut() { commit(upTo: cut) }
         startJoin()
-        let wantsPartial =
-            (onPartial != nil || onTail != nil) && partialTask == nil && pending.count >= Self.rate
-            && Date().timeIntervalSince(lastPartial) >= Self.partialInterval
-            // Partials of long audio follow each other without a gap, and a join gives way to all of them.
-            && (!joining || Date().timeIntervalSince(partialEnded) >= Self.partialGapWhileJoining)
-        if wantsPartial { startPartial() }
+        if (onPartial != nil || onTail != nil) && partialTask == nil && pending.count >= Self.rate {
+            // A cut is near: the partial that hears all of the speech starts with the pause, and no other one delays it.
+            let cutIsNear = pending.count >= pauseMinimum - Self.rate / 2 && isQuiet(from: pending.count - Self.rate / 10)
+            if cutIsNear {
+                if isQuiet(from: pending.count - Self.heardPause), !heardAll(upTo: pending.count) { startPartial() }
+            } else if Date().timeIntervalSince(lastPartial) >= Self.partialInterval,
+                // Partials of long audio follow each other without a gap, and a join gives way to all of them.
+                !joining || Date().timeIntervalSince(partialEnded) >= Self.partialGapWhileJoining {
+                startPartial()
+            }
+        }
         lock.unlock()
     }
 
@@ -186,9 +197,9 @@ public final class Qwen3Session: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         draining = true
+        if pending.count >= Self.rate / 4 { commit(upTo: pending.count, final: true) }
         partialTask?.cancel()
         partialTask = nil
-        if pending.count >= Self.rate / 4 { commit(upTo: pending.count, final: true) }
         return tasks
     }
 
@@ -283,10 +294,12 @@ public final class Qwen3Session: @unchecked Sendable {
                     ).utf8))
         }
         let audio = Array(pending[0..<cut])
+        let known = heardAll(upTo: cut) ? heard?.text : nil
+        heard = nil
         pending.removeFirst(cut)
         let start = pendingStart
         pendingStart += cut
-        partialTask?.cancel()
+        if known == nil { partialTask?.cancel() }
         partialTask = nil
         let index = tasks.count
         let engine = self.engine
@@ -300,7 +313,8 @@ public final class Qwen3Session: @unchecked Sendable {
             Task.detached(priority: .userInitiated) { [weak self] in
                 let loaded = try await engine.value
                 let deadline = droppable ? Date().addingTimeInterval(Self.liveLagBudget) : nil   // from here, so speech during model loading is not dropped for that wait
-                var decoded = try await loaded.transcribe(audio, language: language, unlessStaleAt: deadline)
+                var decoded = await known?.value
+                if decoded == nil { decoded = try await loaded.transcribe(audio, language: language, unlessStaleAt: deadline) }
                 // Late, but nothing was said since (a pause ended the take's last words): dropping it would gain nothing.
                 if decoded == nil, self?.isNewestSpeech(index) == true { decoded = try await loaded.transcribe(audio, language: language) }
                 if decoded == nil {
@@ -379,27 +393,46 @@ public final class Qwen3Session: @unchecked Sendable {
 
     private func startPartial() {
         lastPartial = Date()
+        partialNumber += 1
+        let number = partialNumber
         let snapshot = pending
         let done = finished.keys.sorted().compactMap { finished[$0] }.filter { !$0.isEmpty }
         let engine = self.engine
         let language = self.language
         let callback = onPartial
         let tailCallback = onTail
-        partialTask = Task.detached(priority: .utility) { [weak self] in
+        let task = Task<String?, Never>.detached(priority: .utility) { [weak self] in
+            defer { self?.partialFinished(number) }
             let deadline = Date().addingTimeInterval(Self.partialInterval)   // a partial that waited longer is stale
-            if !Task.isCancelled, let text = try? await engine.value.transcribe(snapshot, language: language, unlessStaleAt: deadline),
-                !Task.isCancelled {
-                callback?((done + [text]).joined(separator: " "))
-                tailCallback?(text)
-            }
-            self?.clearPartial()
+            guard !Task.isCancelled, let text = try? await engine.value.transcribe(snapshot, language: language, unlessStaleAt: deadline),
+                !Task.isCancelled
+            else { return nil }
+            callback?((done + [text]).joined(separator: " "))
+            tailCallback?(text)
+            return text
         }
+        partialTask = task
+        heard = (snapshot.count, task)
     }
 
-    private func clearPartial() {
+    private func partialFinished(_ number: Int) {
         lock.lock()
-        partialTask = nil
+        if number == partialNumber { partialTask = nil }   // a cut may have started a newer one
         partialEnded = Date()
         lock.unlock()
+    }
+
+    /// The newest partial heard all speech before `cut`: it ends in a pause, and the pause goes on.
+    private func heardAll(upTo cut: Int) -> Bool {
+        guard let heard, heard.count <= cut else { return false }
+        return isQuiet(from: heard.count - Self.heardPause, to: cut)
+    }
+
+    /// Only a pause in this part of `pending`, in each 0.1 s of it.
+    private func isQuiet(from start: Int, to end: Int? = nil) -> Bool {
+        let end = end ?? pending.count
+        guard start >= 0, start < end else { return false }
+        let limit = quietLimit()
+        return stride(from: start, to: end, by: Self.rate / 10).allSatisfy { Self.rms(pending[$0..<min(end, $0 + Self.rate / 10)]) < limit }
     }
 }

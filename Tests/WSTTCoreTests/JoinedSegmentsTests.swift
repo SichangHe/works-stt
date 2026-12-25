@@ -143,6 +143,48 @@ final class JoinedSegmentsTests: XCTestCase {
         XCTAssertEqual(first.endSample, 128_000)
     }
 
+    /// Counts its jobs and takes a moment for each.
+    private actor Counting: Qwen3Engine {
+        private(set) var lengths: [Int] = []
+        func transcribe(_ samples: [Float], language: String?) async throws -> String {
+            lengths.append(samples.count)
+            try await Task.sleep(for: .milliseconds(20))
+            return "\(samples.count)"
+        }
+        func transcribe(_ samples: [Float], language: String?, unlessStaleAt deadline: Date?) async throws -> String? {
+            try await transcribe(samples, language: language)
+        }
+    }
+
+    func testAPartialThatHeardAllTheSpeechIsTheSegment() async throws {
+        let counting = Counting()
+        let session = Qwen3Session(
+            engine: Task<any Qwen3Engine, Error> { counting }, language: nil, keepAudio: false, live: true, onTail: { _ in })
+        let audio = [Float](repeating: 0, count: 8_000) + sentence   // speech until 136000, cut 0.5 s later
+        for start in stride(from: 0, to: 144_000, by: 1_600) {
+            session.append(Array(audio[start..<(start + 1_600)]))
+            if start > 120_000 { try await Task.sleep(for: .milliseconds(50)) }
+        }
+        let segments = try await session.finish()
+        let lengths = await counting.lengths
+        XCTAssertEqual(segments.map(\.endSample), [144_000])
+        XCTAssertFalse(lengths.contains(144_000), "decoded again: \(lengths)")
+        let heard = Int(segments[0].text)!
+        XCTAssertTrue((139_200..<144_000).contains(heard), "the text is of \(heard) samples")
+    }
+
+    func testAPartialWithoutTheLastWordsIsNotTheSegment() async throws {
+        let counting = Counting()
+        let session = Qwen3Session(
+            engine: Task<any Qwen3Engine, Error> { counting }, language: nil, keepAudio: false, live: true, onTail: { _ in })
+        session.append([Float](repeating: 0, count: 8_000))
+        session.append(Array(sentence[..<32_000]))   // a partial of this
+        try await Task.sleep(for: .milliseconds(100))
+        session.append(Array(sentence[32_000..<48_000]))   // too early for a second one
+        let segments = try await session.finish()
+        XCTAssertEqual(segments.map(\.text), ["56000"])
+    }
+
     func testNothingIsSentAfterTheAnswer() {
         var fds: [Int32] = [0, 0]
         XCTAssertEqual(pipe(&fds), 0)
