@@ -30,6 +30,8 @@ public final class DictationTake: @unchecked Sendable {
     private let consumer: Task<Void, Error>
     private let diarization: BackgroundStreamWorker<[Float], [SpeakerSpan]>?
     private let language: String?
+    /// A hotkey take gives its text at the end, so segments heard again as one can still replace their own text.
+    private let joins = JoinLog()
 
     /// `dropsLateSpeech`: for the endless hands-free stream, where hearing the newest command matters more than
     /// a complete transcript. A hotkey take keeps every word, however late.
@@ -55,6 +57,11 @@ public final class DictationTake: @unchecked Sendable {
         if let commit = onCommit {
             let labelled = onSegment
             onSegment = { segment in labelled?(segment); commit(segment) }
+        }
+        var onJoined = onJoined
+        if onJoined == nil, !dropsLateSpeech, diarizer == nil {
+            let joins = self.joins
+            onJoined = { joins.add($0) }
         }
         session = Qwen3Session(
             engine: engine, language: language, keepAudio: diarizer != nil, live: dropsLateSpeech, onPartial: onPartial,
@@ -127,7 +134,9 @@ public final class DictationTake: @unchecked Sendable {
             document = SpeakerLabeler.document(pieces: pieces)
         } else {
             pieces = segments.map { TranscriptLine(segment: $0, speaker: "") }
-            document = TranscriptDocument(text: segments.map(\.text).joined(separator: " "))
+            let heardAgain = joins.all
+            if !heardAgain.isEmpty { DictationService.log("\(segments.count) segments; heard again as one: " + heardAgain.map { "\($0.first)-\($0.last)" }.joined(separator: ", ")) }
+            document = TranscriptDocument(text: JoinedSegments.text(segments, joins: heardAgain))
         }
         return DictationResult(
             document: document, pieces: pieces, speechSeconds: speech, finalizeSeconds: Date().timeIntervalSince(ended))
