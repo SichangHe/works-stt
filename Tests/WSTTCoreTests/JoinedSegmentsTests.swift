@@ -132,6 +132,17 @@ final class JoinedSegmentsTests: XCTestCase {
         XCTAssertEqual(JoinedSegments.text(segments, joins: [narrow, wide, wrong]), "We should have the schedule bit and the poll bit. Good.")
     }
 
+    func testRoomNoiseIsNotQuietSpeech() async throws {
+        // A silent start, then noise that swells and fades between 0.0002 and 0.0013: a pause all along.
+        let audio = (0..<160_000).map { i -> Float in
+            i < 3_200 ? 0 : (0.001 + 0.0008 * sin(Float(i) * 0.0004)) * sin(Float(i) * 0.1)
+        }
+        let session = Qwen3Session(engine: Task<any Qwen3Engine, Error> { Engine() }, language: nil, keepAudio: false, live: true)
+        for start in stride(from: 0, to: audio.count, by: 1_600) { session.append(Array(audio[start..<(start + 1_600)])) }
+        let first = try await session.finish()[0]
+        XCTAssertEqual(first.endSample, 128_000)
+    }
+
     func testNothingIsSentAfterTheAnswer() {
         var fds: [Int32] = [0, 0]
         XCTAssertEqual(pipe(&fds), 0)

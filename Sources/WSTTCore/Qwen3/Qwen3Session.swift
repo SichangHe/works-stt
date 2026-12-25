@@ -216,12 +216,13 @@ public final class Qwen3Session: @unchecked Sendable {
         unmeasured.removeFirst(index)
     }
 
-    /// Loudness below which audio is a pause. The fixed limit alone took quiet speech for one pause (live takes
-    /// were cut every 8.00 s, 2026-12-24), so next to speech the limit stays well below the loudness of that speech.
+    /// Loudness below which audio is a pause. Next to quiet speech the fixed limit would take that speech for one pause,
+    /// so there the limit stays well below its loudness. Room noise is not quiet speech: on a MacBook Pro between a
+    /// speaker's sentences it reached 0.0013, the speech 0.014 to 0.11 (2026-12-25).
     private func quietLimit() -> Float {
         let usual = max(0.006, noiseFloor * 3)
         let level = speechLevel()
-        guard level >= noiseFloor * 2 else { return usual }   // steady noise or silence, no speech to compare with
+        guard level >= max(0.002, noiseFloor * 2) else { return usual }   // noise or silence, no speech to compare with
         return min(usual, max((noiseFloor * level).squareRoot(), level * 0.2))
     }
 
