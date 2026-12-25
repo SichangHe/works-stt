@@ -95,7 +95,12 @@ public final class DictationTake: @unchecked Sendable {
             var chunker = DiarizationChunker()
             func take(_ samples: [Float]) {
                 session.append(samples)
-                if let keywords, let onKeyword { keywords.feed(samples).forEach(onKeyword) }
+                if let keywords, let onKeyword {
+                    for hit in keywords.feed(samples) {
+                        session.wordSpotted(at: Int(hit.seconds * 16_000))
+                        onKeyword(hit)
+                    }
+                }
                 if let worker {
                     for chunk in chunker.append(samples) { _ = worker.send(chunk) }
                 }

@@ -140,7 +140,7 @@ final class JoinedSegmentsTests: XCTestCase {
         let session = Qwen3Session(engine: Task<any Qwen3Engine, Error> { Engine() }, language: nil, keepAudio: false, live: true)
         for start in stride(from: 0, to: audio.count, by: 1_600) { session.append(Array(audio[start..<(start + 1_600)])) }
         let first = try await session.finish()[0]
-        XCTAssertEqual(first.endSample, 128_000)
+        XCTAssertTrue((104_000...128_000).contains(first.endSample), "cut at \(first.endSample)")
     }
 
     /// Counts its jobs and takes a moment for each.
@@ -171,6 +171,65 @@ final class JoinedSegmentsTests: XCTestCase {
         XCTAssertFalse(lengths.contains(144_000), "decoded again: \(lengths)")
         let heard = Int(segments[0].text)!
         XCTAssertTrue((139_200..<144_000).contains(heard), "the text is of \(heard) samples")
+    }
+
+    private final class Texts: @unchecked Sendable {
+        private let lock = NSLock()
+        private var items: [String] = []
+        func add(_ item: String) { lock.lock(); items.append(item); lock.unlock() }
+        var all: [String] { lock.lock(); defer { lock.unlock() }; return items }
+    }
+
+    private func feed(_ session: Qwen3Session, _ audio: [Float], pause: Int = 10) async throws {
+        for start in stride(from: 0, to: audio.count, by: 1_600) {
+            session.append(Array(audio[start..<min(audio.count, start + 1_600)]))
+            try await Task.sleep(for: .milliseconds(pause))
+        }
+    }
+
+    private func room(_ seconds: Int) -> [Float] {
+        (0..<(seconds * 16_000)).map { i in (0.0012 + 0.0005 * sin(Float(i) * 0.0004)) * sin(Float(i) * 0.1) }
+    }
+
+    func testSilenceIsNotDecodedAndTheTextIsRepeated() async throws {
+        let counting = Counting()
+        let texts = Texts()
+        let order = Texts()
+        let session = Qwen3Session(
+            engine: Task<any Qwen3Engine, Error> { counting }, language: nil, keepAudio: false, live: true, onPartial: { texts.add($0) },
+            onSegment: { order.add("\($0.index)") })
+        try await feed(session, room(20))
+        let silent = await counting.lengths
+        XCTAssertLessThanOrEqual(silent.count, 2, "room noise was decoded: \(silent)")   // the first 2 s may be, the room is not known yet
+        try await feed(session, Array(sentence[..<32_000]), pause: 50)
+        let spoken = await counting.lengths.count
+        XCTAssertGreaterThan(spoken, silent.count)
+        try await feed(session, room(5), pause: 50)
+        let after = await counting.lengths.count
+        XCTAssertLessThanOrEqual(after - spoken, 2, "one hearing of the end, one that was running")
+        let last = texts.all.suffix(2)
+        XCTAssertEqual(last.first, last.last)
+        XCTAssertFalse(last.last!.isEmpty)
+        let segments = try await session.finish()
+        XCTAssertTrue(segments.contains { $0.startSample <= 320_000 && $0.endSample >= 352_000 }, "the speech has no segment")
+        XCTAssertEqual(order.all, (0..<order.all.count).map(String.init))
+    }
+
+    func testAQuietWordAfterSilenceIsHeard() async throws {
+        for (gain, spotted): (Float, Bool) in [(0.03, false), (0.0005, true)] {
+            let counting = Counting()
+            let session = Qwen3Session(
+                engine: Task<any Qwen3Engine, Error> { counting }, language: nil, keepAudio: false, live: true, onTail: { _ in })
+            try await feed(session, [Float](repeating: 0, count: 320_000), pause: 1)
+            var count = await counting.lengths.count
+            XCTAssertEqual(count, 0)
+            try await feed(session, sentence[..<8_000].map { $0 * gain })
+            if spotted { session.wordSpotted(at: 328_000) }
+            try await feed(session, [Float](repeating: 0, count: 16_000))
+            count = await counting.lengths.count
+            XCTAssertGreaterThan(count, 0, "gain \(gain)")
+            _ = try await session.finish()
+        }
     }
 
     func testAPartialWithoutTheLastWordsIsNotTheSegment() async throws {

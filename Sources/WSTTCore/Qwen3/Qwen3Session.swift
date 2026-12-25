@@ -89,6 +89,8 @@ public final class Qwen3Session: @unchecked Sendable {
     static let liveLagBudget: TimeInterval = 4
     /// Silence at the end of a partial that shows its last word was over.
     private static let heardPause = rate / 5
+    /// Kept of a silent piece: a word may begin softly in it, or be spotted a little later.
+    private static let keptSilence = rate * 3 / 2
     private static let partialInterval: TimeInterval = 0.75   // 🧑 2026-12-14 commands started ~4 s late: an utterance ends on a repeated partial, so partials come twice as often
 
     private let engine: Task<any Qwen3Engine, Error>
@@ -115,6 +117,16 @@ public final class Qwen3Session: @unchecked Sendable {
     /// The newest partial of the unfinished segment: the text of its first `count` samples. When only a pause follows
     /// them, it is the segment's text too, and the segment needs no decoding of its own.
     private var heard: (count: Int, text: Task<String?, Never>)?
+    private var heardText: String?
+    /// When known text was last sent again.
+    private var lastRepeat = Date.distantPast
+    /// Partials decoded for the unfinished segment.
+    private var hearings = 0
+    /// Loudness of the 0.1 s frames of the last 10 s.
+    private var levels: [Float] = []
+    private var measured = 0
+    /// End of the newest sound that may be speech, in samples of the take.
+    private var lastSound = 0
     private var partialNumber = 0
     private var lastPartial = Date.distantPast
     private var partialEnded = Date.distantPast
@@ -168,17 +180,35 @@ public final class Qwen3Session: @unchecked Sendable {
         updateNoiseFloor(samples)
         while let cut = nextCut() { commit(upTo: cut) }
         startJoin()
-        if (onPartial != nil || onTail != nil) && partialTask == nil && pending.count >= Self.rate {
+        var known: String?
+        if (onPartial != nil || onTail != nil) && partialTask == nil {
             // A cut is near: the partial that hears all of the speech starts with the pause, and no other one delays it.
             let cutIsNear = pending.count >= pauseMinimum - Self.rate / 2 && isQuiet(from: pending.count - Self.rate / 10)
-            if cutIsNear {
-                if isQuiet(from: pending.count - Self.heardPause), !heardAll(upTo: pending.count) { startPartial() }
+            if !hasSound || (heardText != nil && heardAll(upTo: pending.count)) {
+                known = knownText()
+            } else if pending.count < Self.rate {
+                // too short to be heard
+            } else if cutIsNear {
+                if isQuiet(from: pending.count - Self.heardPause) { startPartial() }
             } else if Date().timeIntervalSince(lastPartial) >= Self.partialInterval,
                 // Partials of long audio follow each other without a gap, and a join gives way to all of them.
                 !joining || Date().timeIntervalSince(partialEnded) >= Self.partialGapWhileJoining {
                 startPartial()
             }
         }
+        let done = known == nil ? [] : finishedTexts()
+        lock.unlock()
+        if let known {
+            onPartial?((done + [known]).filter { !$0.isEmpty }.joined(separator: " "))
+            onTail?(known)
+        }
+    }
+
+    /// The spotter noticed a word by `at`: it is transcribed also when it was as quiet as the room. With a sound in the
+    /// second before, that was the word, and it needs no second hearing.
+    public func wordSpotted(at: Int) {
+        lock.lock()
+        if lastSound < at - Self.rate { lastSound = min(at, total) }
         lock.unlock()
     }
 
@@ -220,11 +250,40 @@ public final class Qwen3Session: @unchecked Sendable {
         while index + frame <= unmeasured.count {
             let rms = Self.rms(unmeasured[index..<(index + frame)])
             noiseFloor = min(noiseFloor, max(rms, 1e-4))
+            measured += frame
+            levels.append(rms)
+            if levels.count > 100 { levels.removeFirst() }
+            if rms >= soundLimit() { lastSound = measured }
             // Five times the noise at least: room noise that rises a little is not new speech.
             if rms >= max(quietLimit(), min(max(0.006, noiseFloor * 3), noiseFloor * 5)) { newSpeech += frame }
             index += frame
         }
         unmeasured.removeFirst(index)
+    }
+
+    /// Loudness from which a 0.1 s frame may hold speech and is worth the model's work. In silence the model ran without
+    /// a break before: 87 % of an M3's GPU (2026-12-25). Speech there was 0.014 to 0.11, the room 0.0005 to 0.0013.
+    /// Lower than `quietLimit`, as a mistake here loses words: sound far above the quietest tenth of the last 10 s also
+    /// counts, for quiet microphones.
+    private func soundLimit() -> Float {
+        guard levels.count >= 20 else { return 0.0005 }
+        return min(0.002, max(0.0005, 4 * levels.sorted()[levels.count / 10]))
+    }
+
+    private var hasSound: Bool { lastSound > pendingStart }
+
+    /// Text to send again without decoding: clients end an utterance on a repeated partial, and take the stream for
+    /// dead without any. Nil when it is too early, or while a segment still is on its way.
+    private func knownText() -> String? {
+        guard total > 0, announced.count == tasks.count,
+            Date().timeIntervalSince(max(lastPartial, lastRepeat)) >= Self.partialInterval
+        else { return nil }
+        lastRepeat = Date()
+        return hasSound ? heardText : ""
+    }
+
+    private func finishedTexts() -> [String] {
+        finished.keys.sorted().compactMap { finished[$0] }.filter { !$0.isEmpty }
     }
 
     /// Loudness below which audio is a pause. Next to quiet speech the fixed limit would take that speech for one pause,
@@ -276,26 +335,32 @@ public final class Qwen3Session: @unchecked Sendable {
         }
         if pending.count >= pauseMinimum {
             let tail = Self.rate / 2
-            if Self.rms(pending[(pending.count - tail)...]) < quietLimit() { return pending.count }
+            if Self.rms(pending[(pending.count - tail)...]) < quietLimit() {
+                return live && !hasSound ? pending.count - Self.keptSilence : pending.count
+            }
         }
         return nil
     }
 
     private func commit(upTo cut: Int, final: Bool = false) {
+        let silent = live && !final && !hasSound
         if !recorded {   // numbers only: they tell a cut at a pause from one in mid-speech
             let tail = pending[max(0, cut - Self.rate / 2)..<cut]
             FileHandle.standardError.write(
                 Data(
                     String(
-                        format: "segment %d: %.2f s, %@; loudness: noise %.4f, speech %.4f, end %.4f, pause below %.4f; the take so far: %.1f s of audio in %.1f s\n", tasks.count,
+                        format: "segment %d: %.2f s, %@; loudness: noise %.4f, speech %.4f, end %.4f, pause below %.4f; the take so far: %.1f s of audio in %.1f s; live texts decoded: %d%@\n", tasks.count,
                         Double(cut) / Double(Self.rate), final ? "end of the take" : cut < maxSegment && pending.count < maxSegment ? "at a pause" : "at the length limit",
                         noiseFloor, speechLevel(), Self.rms(tail), quietLimit(),
-                        Double(total) / Double(Self.rate), Date().timeIntervalSince(firstAudio ?? Date())
+                        Double(total) / Double(Self.rate), Date().timeIntervalSince(firstAudio ?? Date()), hearings, silent ? "; silent, not decoded" : ""
                     ).utf8))
         }
         let audio = Array(pending[0..<cut])
         let known = heardAll(upTo: cut) ? heard?.text : nil
+        let before = tasks.last
         heard = nil
+        heardText = nil
+        hearings = 0
         pending.removeFirst(cut)
         let start = pendingStart
         pendingStart += cut
@@ -313,7 +378,8 @@ public final class Qwen3Session: @unchecked Sendable {
             Task.detached(priority: .userInitiated) { [weak self] in
                 let loaded = try await engine.value
                 let deadline = droppable ? Date().addingTimeInterval(Self.liveLagBudget) : nil   // from here, so speech during model loading is not dropped for that wait
-                var decoded = await known?.value
+                if silent || known != nil { _ = try? await before?.value }   // segments are announced in order
+                var decoded = silent ? "" : await known?.value
                 if decoded == nil { decoded = try await loaded.transcribe(audio, language: language, unlessStaleAt: deadline) }
                 // Late, but nothing was said since (a pause ended the take's last words): dropping it would gain nothing.
                 if decoded == nil, self?.isNewestSpeech(index) == true { decoded = try await loaded.transcribe(audio, language: language) }
@@ -396,41 +462,48 @@ public final class Qwen3Session: @unchecked Sendable {
         partialNumber += 1
         let number = partialNumber
         let snapshot = pending
-        let done = finished.keys.sorted().compactMap { finished[$0] }.filter { !$0.isEmpty }
+        let done = finishedTexts()
+        heardText = nil
+        hearings += 1
         let engine = self.engine
         let language = self.language
         let callback = onPartial
         let tailCallback = onTail
         let task = Task<String?, Never>.detached(priority: .utility) { [weak self] in
-            defer { self?.partialFinished(number) }
+            var result: String?
+            defer { self?.partialFinished(number, result) }
             let deadline = Date().addingTimeInterval(Self.partialInterval)   // a partial that waited longer is stale
             guard !Task.isCancelled, let text = try? await engine.value.transcribe(snapshot, language: language, unlessStaleAt: deadline),
                 !Task.isCancelled
             else { return nil }
             callback?((done + [text]).joined(separator: " "))
             tailCallback?(text)
+            result = text
             return text
         }
         partialTask = task
         heard = (snapshot.count, task)
     }
 
-    private func partialFinished(_ number: Int) {
+    private func partialFinished(_ number: Int, _ text: String?) {
         lock.lock()
-        if number == partialNumber { partialTask = nil }   // a cut may have started a newer one
+        if number == partialNumber {   // a cut may have started a newer one
+            partialTask = nil
+            if heard != nil { heardText = text }
+        }
         partialEnded = Date()
         lock.unlock()
     }
 
-    /// The newest partial heard all speech before `cut`: it ends in a pause, and the pause goes on.
+    /// The newest partial heard all sound before `cut` and a little silence after it.
     private func heardAll(upTo cut: Int) -> Bool {
         guard let heard, heard.count <= cut else { return false }
-        return isQuiet(from: heard.count - Self.heardPause, to: cut)
+        return pendingStart + heard.count >= lastSound + Self.heardPause
     }
 
     /// Only a pause in this part of `pending`, in each 0.1 s of it.
-    private func isQuiet(from start: Int, to end: Int? = nil) -> Bool {
-        let end = end ?? pending.count
+    private func isQuiet(from start: Int) -> Bool {
+        let end = pending.count
         guard start >= 0, start < end else { return false }
         let limit = quietLimit()
         return stride(from: start, to: end, by: Self.rate / 10).allSatisfy { Self.rms(pending[$0..<min(end, $0 + Self.rate / 10)]) < limit }
