@@ -53,6 +53,8 @@ public final class Qwen3Session: @unchecked Sendable {
     private var tasks: [Task<SpeechSegment, Error>] = []
     private var finished: [Int: String] = [:]
     private var noiseFloor: Float = 0.05
+    /// When the first audio came: more time than audio since then means that the capture lost some.
+    private var firstAudio: Date?
     /// The last samples, fewer than one frame, that `noiseFloor` has not seen yet.
     private var unmeasured: [Float] = []
     private var partialTask: Task<Void, Never>?
@@ -100,6 +102,7 @@ public final class Qwen3Session: @unchecked Sendable {
 
     public func append(_ samples: [Float]) {
         lock.lock()
+        if firstAudio == nil { firstAudio = Date().addingTimeInterval(-Double(samples.count) / Double(Self.rate)) }
         pending.append(contentsOf: samples)
         total += samples.count
         if keepAudio { all.append(contentsOf: samples) }
@@ -219,9 +222,10 @@ public final class Qwen3Session: @unchecked Sendable {
             FileHandle.standardError.write(
                 Data(
                     String(
-                        format: "segment %d: %.2f s, %@; loudness: noise %.4f, speech %.4f, end %.4f, pause below %.4f\n", tasks.count,
+                        format: "segment %d: %.2f s, %@; loudness: noise %.4f, speech %.4f, end %.4f, pause below %.4f; the take so far: %.1f s of audio in %.1f s\n", tasks.count,
                         Double(cut) / Double(Self.rate), final ? "end of the take" : cut < maxSegment && pending.count < maxSegment ? "at a pause" : "at the length limit",
-                        noiseFloor, speechLevel(), Self.rms(tail), quietLimit()
+                        noiseFloor, speechLevel(), Self.rms(tail), quietLimit(),
+                        Double(total) / Double(Self.rate), Date().timeIntervalSince(firstAudio ?? Date())
                     ).utf8))
         }
         let audio = Array(pending[0..<cut])
