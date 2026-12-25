@@ -121,8 +121,7 @@ final class JoinedSegmentsTests: XCTestCase {
         }
     }
 
-    func testJoinsReplaceTheTextOfTheirSegments() {
-        func segment(_ index: Int, _ text: String) -> SpeechSegment { SpeechSegment(startSample: index, endSample: index + 1, text: text, index: index) }
+    func segment(_ index: Int, _ text: String) -> SpeechSegment { SpeechSegment(startSample: index, endSample: index + 1, text: text, index: index) }
         let segments = [segment(0, "We should have."), segment(1, "The schedule bit."), segment(3, "And the poll bit."), segment(4, "Good.")]
         let narrow = JoinedSegments(first: 0, last: 1, text: "We should have the schedule bit.")
         let wide = JoinedSegments(first: 0, last: 3, text: "We should have the schedule bit and the poll bit.")

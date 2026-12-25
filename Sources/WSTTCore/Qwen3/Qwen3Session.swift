@@ -15,57 +15,6 @@ public struct JoinedSegments: Sendable, Equatable {
     public let first: Int
     public let last: Int
     public let text: String
-
-    /// The text of a take: where neighbours were heard again, that text instead of theirs, without the full stops at
-    /// their cuts. The widest of overlapping joins counts, and only if it says the same: three quarters of the words
-    /// must agree both ways, or the segments keep their own text.
-    static func text(_ segments: [SpeechSegment], joins: [JoinedSegments]) -> String {
-        func words(_ text: String) -> [String] {
-            text.lowercased().split { !($0.isLetter || $0.isNumber || $0 == "'") }.map(String.init)
-        }
-        func agree(_ a: [String], _ b: [String]) -> Bool {
-            var left = Dictionary(a.map { ($0, 1) }, uniquingKeysWith: +)
-            var common = 0
-            for word in b where left[word, default: 0] > 0 {
-                left[word]! -= 1
-                common += 1
-            }
-            return common * 4 >= max(a.count, b.count) * 3
-        }
-        var chosen: [JoinedSegments] = []
-        for join in joins.sorted(by: { $0.last - $0.first > $1.last - $1.first })
-        where !chosen.contains(where: { $0.first <= join.last && join.first <= $0.last }) {
-            let old = segments.filter { (join.first...join.last).contains($0.index) }.map(\.text).joined(separator: " ")
-            if agree(words(old), words(join.text)) { chosen.append(join) }
-        }
-        var parts: [String] = []
-        for segment in segments {
-            guard let join = chosen.first(where: { ($0.first...$0.last).contains(segment.index) }) else {
-                parts.append(segment.text)
-                continue
-            }
-            if !join.text.isEmpty { parts.append(join.text) }
-            chosen.removeAll { $0 == join }
-            chosen.append(JoinedSegments(first: join.first, last: join.last, text: ""))   // its other segments add nothing
-        }
-        return parts.joined(separator: " ")
-    }
-}
-
-/// The joins of one take, collected while it runs.
-final class JoinLog: @unchecked Sendable {
-    private let lock = NSLock()
-    private var items: [JoinedSegments] = []
-    func add(_ item: JoinedSegments) {
-        lock.lock()
-        items.append(item)
-        lock.unlock()
-    }
-    var all: [JoinedSegments] {
-        lock.lock()
-        defer { lock.unlock() }
-        return items
-    }
 }
 
 /// Streaming front end. `append` never waits on inference: it only copies samples and starts
