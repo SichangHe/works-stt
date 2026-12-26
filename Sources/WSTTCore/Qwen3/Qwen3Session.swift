@@ -23,6 +23,7 @@ public struct JoinedSegments: Sendable, Equatable {
 /// Live takes never fall behind real time: a segment or partial that waited in the engine's queue longer than
 /// `liveLagBudget` is dropped (its text is empty) when newer speech waits, so after a backlog (e.g. music decoding slowly) the newest audio
 /// is transcribed next. Without this, the queue grew without bound and the stream went deaf until `wstt quit`.
+/// A take with standby drops nothing: the model is awake only for speech somebody asked for.
 public final class Qwen3Session: @unchecked Sendable {
     private static let rate = 16_000
     private let maxSegment: Int
@@ -106,7 +107,10 @@ public final class Qwen3Session: @unchecked Sendable {
     private var lastWake = 0
     private var standbySince = 0
 
+    private let keepsLateSpeech: Bool
     private let onDone: (@Sendable (Int) -> Void)?
+    /// Given the first and the end sample of a segment without its words: dropped, or the model failed twice.
+    private let onLost: (@Sendable (Int, Int) -> Void)?
     /// Held while `onDone` runs, so that its numbers never go back.
     private let doneLock = NSLock()
     private var segmentStarts: [Int] = []
@@ -124,9 +128,12 @@ public final class Qwen3Session: @unchecked Sendable {
         onTail: (@Sendable (String) -> Void)? = nil,
         onSegment: (@Sendable (SpeechSegment) -> Void)? = nil,
         onJoined: (@Sendable (JoinedSegments) -> Void)? = nil,
-        onDone: (@Sendable (Int) -> Void)? = nil
+        onDone: (@Sendable (Int) -> Void)? = nil,
+        onLost: (@Sendable (Int, Int) -> Void)? = nil
     ) {
         self.onDone = onDone
+        self.onLost = onLost
+        keepsLateSpeech = standby
         self.engine = engine
         self.language = language
         self.keepAudio = keepAudio
@@ -264,7 +271,7 @@ public final class Qwen3Session: @unchecked Sendable {
     }
 
     /// Gives `onDone` the sample before which everything said is in the texts given out so far, or had no words. Called
-    /// after the text it speaks of. A segment dropped for being late counts as done: its words never come.
+    /// after the text it speaks of. A lost segment counts as done, after `onLost`: its words never come.
     public func reportDone(always: Bool = true) {
         guard let onDone else { return }
         doneLock.lock()
@@ -460,20 +467,33 @@ public final class Qwen3Session: @unchecked Sendable {
         if !final { extendJoined(with: audio, index: index) }
         if newSpeech > 0 { newestSpoken = index }
         newSpeech = 0
-        let droppable = live && !final   // the take's last segment is the newest audio: always kept
+        let onLost = self.onLost
+        let droppable = live && !final && !keepsLateSpeech   // the take's last segment is the newest audio: always kept
         tasks.append(
             Task.detached(priority: .userInitiated) { [weak self] in
                 let loaded = try await engine.value
                 let deadline = droppable ? Date().addingTimeInterval(Self.liveLagBudget) : nil   // from here, so speech during model loading is not dropped for that wait
                 if silent || known != nil { _ = try? await before?.value }   // segments are announced in order
                 var decoded = silent ? "" : await known?.value
-                if decoded == nil { decoded = try await loaded.transcribe(audio, language: language, unlessStaleAt: deadline) }
-                // Late, but nothing was said since (a pause ended the take's last words): dropping it would gain nothing.
-                if decoded == nil, self?.isNewestSpeech(index) == true { decoded = try await loaded.transcribe(audio, language: language) }
+                var failed = false
                 if decoded == nil {
+                    do {
+                        decoded = try await loaded.transcribe(audio, language: language, unlessStaleAt: deadline)
+                    } catch where onLost != nil {   // one failed run must not cost the words
+                        FileHandle.standardError.write(Data("live: the model failed, trying once more: \(error.localizedDescription)\n".utf8))
+                        decoded = try? await loaded.transcribe(audio, language: language)
+                        failed = decoded == nil
+                    }
+                }
+                // Late, but nothing was said since (a pause ended the take's last words): dropping it would gain nothing.
+                if decoded == nil, !failed, self?.isNewestSpeech(index) == true { decoded = try await loaded.transcribe(audio, language: language) }
+                if failed {
+                    FileHandle.standardError.write(Data(String(format: "live: lost a %.1f s segment, the model failed twice\n", Double(audio.count) / 16_000).utf8))
+                } else if decoded == nil {
                     FileHandle.standardError.write(Data(String(format: "live: dropped a %.1f s segment that waited over %.0f s for the engine\n", Double(audio.count) / 16_000, Self.liveLagBudget).utf8))
                 }
                 let text = decoded ?? ""
+                if decoded == nil { onLost?(start, start + audio.count) }
                 self?.recordFinished(index, text)
                 let segment = SpeechSegment(startSample: start, endSample: start + audio.count, text: text, index: index)
                 onSegment?(segment)

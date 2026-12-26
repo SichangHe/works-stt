@@ -66,11 +66,15 @@ public final class DictationTake: @unchecked Sendable {
         }
         var onDone: (@Sendable (Int) -> Void)?
         if standby != nil, let onMode { onDone = { onMode("done:", Double($0) / 16_000) } }
+        var onLost: (@Sendable (Int, Int) -> Void)?
+        if standby != nil, let onMode {
+            onLost = { first, end in onMode("lost: \(String(format: "%.3f", Double(first) / 16_000))", Double(end) / 16_000) }
+        }
         session = Qwen3Session(
             engine: engine, language: language, keepAudio: diarizer != nil, live: dropsLateSpeech,
             standby: standby != nil && keywords != nil, onPartial: onPartial,
             onTail: onTail, onSegment: onSegment, onJoined: onJoined,
-            onDone: onDone)
+            onDone: onDone, onLost: onLost)
         var micSamples: AsyncThrowingStream<[Float], Error>?
         var fileBuffers: AsyncThrowingStream<AVAudioPCMBuffer, Error>?
         switch input {

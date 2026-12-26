@@ -420,6 +420,42 @@ final class JoinedSegmentsTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(numbers.last ?? 0, rest)
     }
 
+    /// Every run on a whole segment takes 5 s, longer than late speech may wait, or fails the first `failures` times.
+    private actor Slow: Qwen3Engine {
+        private var failures: Int
+        private let seconds: Int
+        init(failures: Int = 0, seconds: Int = 0) { (self.failures, self.seconds) = (failures, seconds) }
+        func transcribe(_ samples: [Float], language: String?) async throws -> String {
+            if failures > 0 { failures -= 1; throw RecorderError.invalidAudioFile }
+            return "words"
+        }
+        func transcribe(_ samples: [Float], language: String?, unlessStaleAt deadline: Date?) async throws -> String? {
+            try await Task.sleep(for: .seconds(seconds))
+            if let deadline, deadline < Date() { return nil }
+            return try await transcribe(samples, language: language)
+        }
+    }
+
+    func testInStandbyTakesLateSpeechIsKeptAndLossIsTold() async throws {
+        for (engine, kept) in [(Slow(seconds: 5), true), (Slow(failures: 1), true), (Slow(failures: 2), false)] {
+            let log = Texts()
+            let session = Qwen3Session(
+                engine: Task<any Qwen3Engine, Error> { engine }, language: nil, keepAudio: false, live: true, standby: true,
+                onSegment: { if !$0.text.isEmpty { log.add("text") } },
+                onDone: { log.add("done \($0)") }, onLost: { log.add("lost \($0) \($1)") })
+            XCTAssertEqual(session.wake(at: nil), 0)
+            session.append((0..<32_000).map { 0.1 * sin(Float($0) * 0.1) })
+            XCTAssertEqual(session.standBy(after: 0), 32_000)
+            session.append((0..<16_000).map { 0.1 * sin(Float($0) * 0.1) })   // newer speech waits
+            _ = try await session.finish()
+            XCTAssertEqual(log.all.contains("text"), kept)
+            XCTAssertEqual(log.all.contains("lost 0 32000"), !kept)
+            let told = try XCTUnwrap(log.all.firstIndex(of: kept ? "text" : "lost 0 32000"))
+            XCTAssertFalse(log.all[..<told].contains { $0.hasPrefix("done") && Int($0.dropFirst(5))! > 0 })
+            XCTAssertTrue(log.all[told...].contains { $0.hasPrefix("done") && Int($0.dropFirst(5))! >= 32_000 })
+        }
+    }
+
     func testSpeechStartsAndEndsOnce() {
         var stretch = SpeechStretch()
         let quiet = [Float](repeating: 0, count: 1_600)
