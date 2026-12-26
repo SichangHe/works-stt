@@ -78,8 +78,10 @@ public actor DictationService {
             try await MicrophonePermission.require()
             input = .microphone(echoCancellation: false)
         }
+        // Not `self.diarizer`: a `--diarize` job leaves its model there, and every later hotkey take got speaker labels.
+        let speakers = options.model.diarize ? diarizerTask() : nil
         take = try DictationTake(
-            input: input, engine: engine, diarizer: diarizer, language: options.model.language, dropsLateSpeech: false,
+            input: input, engine: engine, diarizer: speakers, language: options.model.language, dropsLateSpeech: false,
             onPartial: { text in
                 Self.log("partial: \(text)")
                 PartialWindow.update(text)

@@ -83,3 +83,26 @@ note "diarization (streaming): $n distinct speakers"
 head -8 "$out/ami-stream.txt" | tee -a "$out/summary.txt"
 tr '\r' '\n' <"$out/ami-stream.err" | sed 's/\x1b\[2K//' | grep -a -v 'speech_seconds\|^$\|streaming input\|trace:' | sort -u >"$out/ami-partials.txt"
 note "partials seen during the streaming take: $(wc -l <"$out/ami-partials.txt" | tr -d ' ')"
+
+# 5. a --diarize job leaves later hotkey takes alone. Two voices, or there would be no labels to see.
+"$bin" quit >/dev/null || true
+sleep 1
+say -v Samantha -o "$out/v1.wav" --data-format=LEI16@16000 "Good morning. I would like to talk about the garden today, because the old fence is broken and the gate does not close."
+say -v Daniel -o "$out/v2.wav" --data-format=LEI16@16000 "That is fine with me. I can bring the tools tomorrow, and then we repair the fence together before the rain comes."
+python3 -I - "$out/two.wav" "$out/v1.wav" "$out/v2.wav" "$out/v1.wav" "$out/v2.wav" <<'PY'
+import sys, wave
+o = wave.open(sys.argv[1], "wb"); o.setparams((1, 2, 16000, 0, "NONE", ""))
+for f in sys.argv[2:]:
+    w = wave.open(f); o.writeframes(w.readframes(w.getnframes()) + b"\0" * 32000)
+o.close()
+PY
+export WSTT_FAKE_MIC="$out/two.wav"
+labels() { grep -c '^Speaker [0-9]*:' "$1" || true; }
+limit 1500 "$bin" transcribe "$out/two.wav" --diarize --no-clipboard >"$out/two-file.txt" 2>/dev/null || true
+limit 60 "$bin" toggle >/dev/null
+sleep 40
+limit 900 "$bin" toggle >"$out/two-toggle.txt"
+a=$(labels "$out/two-file.txt"); b=$(labels "$out/two-toggle.txt")
+[ "$a" -gt 1 ] && [ "$b" = 0 ] && [ -s "$out/two-toggle.txt" ] && r=PASS || r=FAIL
+note "no speaker labels in a toggle after a --diarize job: $r (labeled lines: job $a, toggle $b)"
+"$bin" quit >/dev/null || true
