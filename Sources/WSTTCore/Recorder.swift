@@ -123,6 +123,14 @@ public final class MicrophoneCapture: @unchecked Sendable {
         if watch.check(zeros: zeros, now: now) { reopen("only exact silence; next check after \(Int(watch.pause)) s") }
     }
 
+    private func settingsChanged(_ id: ObjectIdentifier) {
+        // Starting voice processing posts this notice as well; then the engine runs on, with the same format.
+        guard !stopped, let engine, ObjectIdentifier(engine) == id,
+            !engine.isRunning || engine.inputNode.outputFormat(forBus: 0) != openedFormat
+        else { return }
+        reopen("the audio device's settings changed")
+    }
+
     /// Closes the engine and opens a fresh one: an engine keeps the device it was made with. A device or its new format
     /// can take a moment to settle, so failures are tried again for a minute; then the take ends with the audio so far.
     private func reopen(_ reason: String?) {
@@ -213,14 +221,9 @@ public final class MicrophoneCapture: @unchecked Sendable {
         openedFormat = format
         observer = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
-        ) { [weak self, weak engine] _ in
-            self?.queue.async {
-                // Starting voice processing posts this notice as well; then the engine runs on, with the same format.
-                guard let self, let engine, engine === self.engine,
-                    !engine.isRunning || engine.inputNode.outputFormat(forBus: 0) != self.openedFormat
-                else { return }
-                self.reopen("the audio device's settings changed")
-            }
+        ) { [weak self, id = ObjectIdentifier(engine)] _ in
+            guard let self else { return }
+            queue.async { [weak self] in self?.settingsChanged(id) }
         }
         let used = input.auAudioUnit.deviceID
         let name = InputDevice.name(of: target) ?? "unknown device"
