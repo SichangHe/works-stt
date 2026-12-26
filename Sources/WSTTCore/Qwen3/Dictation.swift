@@ -7,7 +7,8 @@ public enum AudioInput: Sendable {
     /// `echoCancellation`: Apple's voice processing, which subtracts what the Mac plays. Turning it on costs about
     /// 2 s per start (measured on a MacBook Pro, Dec 2026), so only the long-running `record` used by hands-free
     /// control asks for it; hotkey takes start in well under 0.2 s without it.
-    case microphone(echoCancellation: Bool)
+    /// `device`: record from the device of this name while it is connected, else from the default input.
+    case microphone(echoCancellation: Bool, device: String? = nil)
     case file(path: String, speed: Double)
 }
 
@@ -50,6 +51,7 @@ public final class DictationTake: @unchecked Sendable {
         onJoined: (@Sendable (JoinedSegments) -> Void)? = nil,
         standby: [String]? = nil,
         speech: SpeechDetector? = nil,
+        reportsDevice: Bool = false,
         onMode: (@Sendable (String, Double) -> Void)? = nil
     ) throws {
         self.engine = engine
@@ -68,8 +70,11 @@ public final class DictationTake: @unchecked Sendable {
         var micSamples: AsyncThrowingStream<[Float], Error>?
         var fileBuffers: AsyncThrowingStream<AVAudioPCMBuffer, Error>?
         switch input {
-        case .microphone(let echoCancellation):
-            let subscription = try MicrophoneHub.shared.subscribe(echoCancellation: echoCancellation)
+        case .microphone(let echoCancellation, let device):
+            let session = self.session
+            let subscription = try MicrophoneHub.shared.subscribe(
+                echoCancellation: echoCancellation, deviceName: device,
+                onDevice: reportsDevice ? { onMode?("mic: \($0)", Double(session.samplesReceived) / 16_000) } : nil)
             microphone = subscription.id
             micSamples = subscription.samples
         case .file(let path, let speed):

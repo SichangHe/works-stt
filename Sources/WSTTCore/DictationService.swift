@@ -203,7 +203,7 @@ public actor DictationService {
                 input = .file(path: path, speed: request.speed)
             } else {
                 try await MicrophonePermission.require()
-                input = .microphone(echoCancellation: true)
+                input = .microphone(echoCancellation: true, device: request.device?.isEmpty == false ? request.device : nil)
             }
             var onJoined: (@Sendable (JoinedSegments) -> Void)?
             if request.join == true {
@@ -219,6 +219,7 @@ public actor DictationService {
                 onKeyword: { connection.send("K", $0) },
                 onCommit: { connection.send("S", SegmentEvent(index: $0.index, start: $0.startSeconds, text: $0.text)) },
                 onJoined: onJoined, standby: request.standby, speech: request.standby == nil ? nil : speechDetector(),
+                reportsDevice: request.device != nil,
                 onMode: { connection.send("M", ModeEvent(event: $0, seconds: $1)) })
             // Stop when the client sends an empty line or disconnects, or when the input ends by itself: a file, or a lost
             // microphone, where a take left open would seem to listen but hear nothing.

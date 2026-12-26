@@ -1,57 +1,97 @@
 @preconcurrency import AVFoundation
+import CoreAudio
 import Darwin
 import FluidAudio
 import Foundation
 
+/// The running microphone. It follows the input device: a new default input, a named device that comes or goes, new
+/// device settings, and a capture that delivers nothing all open a fresh engine in the same take, so its samples go on.
 public final class MicrophoneCapture: @unchecked Sendable {
     private static let bufferedFrames = 64
-    // Released on stop: macOS keeps the microphone indicator on while an engine that used the input node exists.
-    private var engine: AVAudioEngine? = AVAudioEngine()
+    private static let tick = 0.5
+    private static let giveUpSeconds = 60.0
     private let buffers = BoundedAsyncStream<AVAudioPCMBuffer>(
         capacity: bufferedFrames,
         overflowError: RecorderError.captureOverrun
     )
-    private let lock = NSLock()
+    private let wantsVoiceProcessing: Bool
+    private let deviceName: String?
+    private let onDevice: @Sendable (String) -> Void
+
+    // Everything below belongs to `queue`, except `heard`, which the audio thread writes under its lock.
+    private let queue = DispatchQueue(label: "wstt.microphone", qos: .userInitiated)
+    // The hub calls `stop` with its lock held and takes that lock in `onDevice`, so `onDevice` never runs on `queue`.
+    private let reports = DispatchQueue(label: "wstt.microphone.reports")
+    // Released when closed: macOS keeps the microphone indicator on while an engine that used the input node exists.
+    private var engine: AVAudioEngine?
+    private var opened: AudioDeviceID?
+    private var openedFormat: AVAudioFormat?
     private var observer: NSObjectProtocol?
-    /// Off after voice processing failed once on this device setup (it does not work with every Bluetooth headset).
+    private var timer: DispatchSourceTimer?
+    private var stopped = false
+    /// Off after voice processing failed on this device (it does not work with every Bluetooth headset).
     private var useVoiceProcessing: Bool
+    private var watch = DeadCaptureWatch()
+    private var failingSince: Double?
+    private var nextTry = 0.0
+    private var filledUntil = 0.0
+
+    private struct Heard { var last = 0.0; var sound = false; var any = false }
+    private let heardLock = NSLock()
+    private var heard = Heard()
 
     /// `WSTT_NO_AEC=1` turns echo cancellation off even where it is asked for.
     public static var echoCancellationAllowed: Bool { ProcessInfo.processInfo.environment["WSTT_NO_AEC"] == nil }
 
-    public init(echoCancellation: Bool) {
-        useVoiceProcessing = echoCancellation && Self.echoCancellationAllowed
+    /// `deviceName`: record from this device while it is connected, else from the default input.
+    /// `onDevice` gets the device's name at the start and after each change.
+    public init(echoCancellation: Bool, deviceName: String? = nil, onDevice: @escaping @Sendable (String) -> Void = { _ in }) {
+        wantsVoiceProcessing = echoCancellation && Self.echoCancellationAllowed
+        useVoiceProcessing = wantsVoiceProcessing
+        self.deviceName = deviceName
+        self.onDevice = onDevice
     }
 
     static func log(_ message: String) {
         FileHandle.standardError.write(Data("[\(ISO8601DateFormatter().string(from: Date()))] microphone: \(message)\n".utf8))
     }
 
+    private static var now: Double { ProcessInfo.processInfo.systemUptime }
+
     /// With echo cancellation, the input node is Apple's voice-processing I/O, which subtracts what the Mac plays.
     /// It may deliver several channels; channel 0 is the processed microphone.
-    ///
-    /// Connecting or removing a headset (AirPods switch to their low-rate headset mode when their microphone is
-    /// used) changes the input format and stops the engine; macOS then posts a configuration-change notice, and
-    /// capture restarts with the new format instead of silently receiving nothing.
     public func start() throws -> AsyncThrowingStream<AVAudioPCMBuffer, Error> {
-        guard let engine else { preconditionFailure("MicrophoneCapture is single-use") }
-        lock.lock()
-        defer { lock.unlock() }
-        do {
-            try run(engine)
-        } catch {
-            buffers.finish()
-            throw error
+        try queue.sync {
+            do {
+                try open()
+            } catch {
+                close()
+                buffers.finish()
+                throw error
+            }
+            // Asked twice a second instead of listening for notices: it also finds a device that stopped without one.
+            let timer = DispatchSource.makeTimerSource(queue: queue)
+            timer.schedule(deadline: .now() + Self.tick, repeating: Self.tick)
+            timer.setEventHandler { [weak self] in self?.check() }
+            timer.resume()
+            self.timer = timer
         }
-        observer = NotificationCenter.default.addObserver(
-            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
-        ) { [weak self] _ in self?.restart() }
         return buffers.stream
     }
 
     public func stop() {
-        lock.lock()
-        defer { lock.unlock() }
+        queue.sync { end() }
+    }
+
+    private func end() {
+        stopped = true
+        timer?.cancel()
+        timer = nil
+        close()
+        buffers.finish()
+    }
+
+    private func close() {
         if let observer { NotificationCenter.default.removeObserver(observer) }
         observer = nil
         if let engine {
@@ -60,91 +100,148 @@ public final class MicrophoneCapture: @unchecked Sendable {
             engine.reset()
         }
         engine = nil
-        buffers.finish()
     }
 
-    /// Installs the tap for the current input format and starts the engine. With voice processing, a failure
-    /// retries once without it.
-    private func run(_ engine: AVAudioEngine) throws {
+    private func check() {
+        guard !stopped else { return }
+        let now = Self.now
+        guard engine != nil else {
+            // The takes' clock and their silence rules run on samples, so the time without a device is silence.
+            fillSilence(until: now)
+            if now >= nextTry { reopen(nil) }
+            return
+        }
+        if let target = InputDevice.wanted(named: deviceName), target != opened {
+            return reopen("the input device is now \(InputDevice.name(of: target) ?? "unknown")")
+        }
+        heardLock.lock()
+        let last = heard.last, zeros = heard.any && !heard.sound
+        heard.any = false
+        heard.sound = false
+        heardLock.unlock()
+        if now - last > 2 { return reopen("no sound data for 2 s") }
+        if watch.check(zeros: zeros, now: now) { reopen("only exact silence; next check after \(Int(watch.pause)) s") }
+    }
+
+    /// Closes the engine and opens a fresh one: an engine keeps the device it was made with. A device or its new format
+    /// can take a moment to settle, so failures are tried again for a minute; then the take ends with the audio so far.
+    private func reopen(_ reason: String?) {
+        if let reason { Self.log("\(reason); opening the microphone again") }
+        close()
         do {
-            try attempt(engine)
-        } catch where useVoiceProcessing {
-            Self.log("voice processing failed (\(error.localizedDescription)); retrying without echo cancellation")
-            engine.stop()
-            engine.inputNode.removeTap(onBus: 0)
-            try? engine.inputNode.setVoiceProcessingEnabled(false)
-            useVoiceProcessing = false
-            try attempt(engine)
+            try open()
+            failingSince = nil
+        } catch {
+            close()
+            let now = Self.now
+            let since = failingSince ?? now
+            if failingSince == nil { filledUntil = now }
+            failingSince = since
+            Self.log("could not open the microphone: \(error.localizedDescription)")
+            if now - since > Self.giveUpSeconds {
+                Self.log("giving up; the take ends with the audio captured so far")
+                end()
+            }
+            nextTry = now + min(5, max(0.1, now - since))
         }
     }
 
-    private func attempt(_ engine: AVAudioEngine) throws {
+    private func fillSilence(until now: Double) {
+        let frames = AVAudioFrameCount(min(5, now - filledUntil) * 16_000)
+        guard frames > 0, let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false),
+            let silence = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames), let samples = silence.floatChannelData?[0]
+        else { return }
+        silence.frameLength = frames
+        samples.update(repeating: 0, count: Int(frames))
+        filledUntil = now
+        _ = buffers.yield(silence)
+    }
+
+    /// Opens the wanted device. With voice processing, a failure tries once more without it.
+    private func open() throws {
+        guard let target = InputDevice.wanted(named: deviceName) else { throw RecorderError.noInput("this Mac has no input device") }
+        if target != opened {
+            useVoiceProcessing = wantsVoiceProcessing
+            watch = DeadCaptureWatch()
+        }
+        do {
+            try attempt(target)
+        } catch where useVoiceProcessing {
+            Self.log("voice processing failed (\(error.localizedDescription)); retrying without echo cancellation")
+            close()
+            useVoiceProcessing = false
+            try attempt(target)
+        }
+    }
+
+    private func attempt(_ target: AudioDeviceID) throws {
         let t0 = Date()
         func ms(_ since: Date) -> String { String(format: "%.0f ms", Date().timeIntervalSince(since) * 1000) }
+        let engine = AVAudioEngine()
+        self.engine = engine
         let input = engine.inputNode
         let tVP = Date()
-        if useVoiceProcessing, !input.isVoiceProcessingEnabled {
+        if useVoiceProcessing {
             try input.setVoiceProcessingEnabled(true)
             // Default ducking would quiet the playback the user is listening to.
             input.voiceProcessingOtherAudioDuckingConfiguration = .init(
                 enableAdvancedDucking: false, duckingLevel: .min)
         }
         let vpTime = ms(tVP)
+        if target != InputDevice.systemDefault() { try input.auAudioUnit.setDeviceID(target) }
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else {
             throw RecorderError.noInput("the input device reports no usable audio format")
         }
+        // The tap raises an Objective-C exception, which ends the process, when a device changed its rate just now.
+        guard useVoiceProcessing || input.inputFormat(forBus: 0).sampleRate == format.sampleRate else {
+            throw RecorderError.noInput("the input device is changing its format")
+        }
         input.installTap(onBus: 0, bufferSize: 4096, format: format) { [weak self] buffer, _ in
-            guard let copy = buffer.detachedFirstChannel() else { return }
-            guard let result = self?.buffers.yield(copy) else { return }
-            guard result != .terminated else { return }
-            guard result == .enqueued else {
-                // The stream has ended with captureOverrun; the hub then ends the takes, which keep their audio so far.
-                Self.log("the capture queue is full; ending the capture")
-                return
-            }
+            guard let self, let copy = buffer.detachedFirstChannel() else { return }
+            noteSound(copy)
+            // When full, the stream has ended with captureOverrun; the hub then ends the takes, which keep their audio so far.
+            if buffers.yield(copy) == .dropped { Self.log("the capture queue is full; ending the capture") }
         }
         let tStart = Date()
+        heardLock.lock()
+        heard = Heard(last: Self.now)
+        heardLock.unlock()
         engine.prepare()
-        do {
-            try engine.start()
-        } catch {
-            input.removeTap(onBus: 0)
-            throw error
+        try engine.start()
+        opened = target
+        openedFormat = format
+        observer = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
+        ) { [weak self, weak engine] _ in
+            self?.queue.async {
+                // Starting voice processing posts this notice as well; then the engine runs on, with the same format.
+                guard let self, let engine, engine === self.engine,
+                    !engine.isRunning || engine.inputNode.outputFormat(forBus: 0) != self.openedFormat
+                else { return }
+                self.reopen("the audio device's settings changed")
+            }
         }
-        // Timing of each step, so a slow start can be traced in serve.log. The device name is looked up after
-        // capture runs: AVCaptureDevice discovery can take a noticeable time.
-        let startTime = ms(tStart), total = ms(t0), echo = input.isVoiceProcessingEnabled
-        DispatchQueue.global(qos: .utility).async {
-            let device = AVCaptureDevice.default(for: .audio)?.localizedName ?? "unknown device"
-            Self.log(
-                "\(device), \(Int(format.sampleRate)) Hz, \(format.channelCount) channel(s), echo cancellation "
-                    + "\(echo ? "on" : "off"); setup \(total) (voice processing \(vpTime), engine start \(startTime))")
-        }
+        let used = input.auAudioUnit.deviceID
+        let name = InputDevice.name(of: target) ?? "unknown device"
+        // Voice processing and AVAudioEngine may record through a private device that wraps the real one.
+        let through = used == target ? "" : " (through \(InputDevice.name(of: used) ?? "device \(used)"))"
+        Self.log(
+            "\(name)\(through), \(Int(format.sampleRate)) Hz, \(format.channelCount) channel(s), echo cancellation "
+                + "\(input.isVoiceProcessingEnabled ? "on" : "off"); setup \(ms(t0)) (voice processing \(vpTime), engine start \(ms(tStart)))")
+        reports.async { [onDevice] in onDevice(name) }
     }
 
-    /// The device or its format changed: macOS stopped the engine. The new format can take a moment to settle,
-    /// so retry for about 3 s; give up by ending the stream, which finishes the take with the audio so far.
-    private func restart() {
-        Thread.detachNewThread { [self] in
-            lock.lock()
-            defer { lock.unlock() }
-            guard let engine else { return }
-            Self.log("audio device changed; restarting capture")
-            for _ in 0..<15 {
-                if engine.isRunning { engine.stop() }
-                engine.inputNode.removeTap(onBus: 0)
-                do {
-                    try run(engine)
-                    return
-                } catch {
-                    Self.log("restart failed: \(error.localizedDescription)")
-                    usleep(200_000)
-                }
-            }
-            Self.log("giving up; the take ends with the audio captured so far")
-            buffers.finish()
+    private func noteSound(_ buffer: AVAudioPCMBuffer) {
+        var sound = false
+        if let samples = buffer.floatChannelData?[0] {
+            for index in 0..<Int(buffer.frameLength) where samples[index] != 0 { sound = true; break }
         }
+        heardLock.lock()
+        heard.last = Self.now
+        heard.any = true
+        heard.sound = heard.sound || sound
+        heardLock.unlock()
     }
 }
 

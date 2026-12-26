@@ -5,7 +5,7 @@ import Foundation
 /// `P {"text":…}` (live partial), `T {"text":…}` (unfinished segment), `L [lines]` (finished segments labeled so far),
 /// `K {"word":…,"seconds":…}` (keyword heard), `S {"index":…,"start":…,"text":…}` (segment committed),
 /// `J {"first":…,"last":…,"text":…}` (segments heard again as one recording), all for `record`,
-/// `M {"event":…,"seconds":…}` (`mode: live`, `mode: standby`, `speech: start`, `speech: end`, only with `standby`),
+/// `M {"event":…,"seconds":…}` (`mode: live`, `mode: standby`, `speech: start`, `speech: end`, only with `standby`; `mic: NAME`, only with `device`),
 /// then one `D {result json}` or `E {"text":…}`. For `record`, the client sends an empty line (or closes) to stop, and
 /// with `standby` the lines `live` and `standby SECONDS`.
 public struct JobRequest: Codable, Sendable {
@@ -24,6 +24,9 @@ public struct JobRequest: Codable, Sendable {
     public var join: Bool?
     /// `record`: the spotted words that wake the model; it rests until then. `nil`: no standby (also what an older client sends).
     public var standby: [String]?
+    /// `record`: the microphone's name, "" for the default input; then `M` messages `mic: NAME` tell the device in use.
+    /// `nil`: the default input, no such messages (also what an older client sends).
+    public var device: String?
     /// `transcribe`: let every other job go first; `nil` is off.
     public var background: Bool?
 

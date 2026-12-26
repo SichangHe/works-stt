@@ -83,6 +83,7 @@ struct WSTTMain {
             request.speed = options.inputSpeed
             request.join = options.join ? true : nil
             request.standby = options.standby
+            request.device = options.device
             var commands: AsyncStream<String>?
             if options.standby != nil {
                 let (stream, continuation) = AsyncStream<String>.makeStream()

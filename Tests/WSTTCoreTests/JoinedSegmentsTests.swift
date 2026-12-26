@@ -319,6 +319,27 @@ final class JoinedSegmentsTests: XCTestCase {
         XCTAssertTrue(usage.contains("--standby"))
     }
 
+    func testADeadMicrophoneIsOpenedAgainWithGrowingPauses() throws {
+        var watch = DeadCaptureWatch()
+        var opened: [Double] = []
+        for tick in 0..<400 where watch.check(zeros: true, now: Double(tick) / 2) { opened.append(Double(tick) / 2) }
+        XCTAssertEqual(opened, [5, 15.5, 36, 76.5, 157])
+        XCTAssertFalse(watch.check(zeros: false, now: 300))
+        XCTAssertEqual(watch.pause, 80)
+        XCTAssertFalse(watch.check(zeros: false, now: 460))
+        XCTAssertEqual(watch.pause, 5)
+        XCTAssertFalse(watch.check(zeros: true, now: 461))
+        XCTAssertFalse(watch.check(zeros: false, now: 465))
+        XCTAssertFalse(watch.check(zeros: true, now: 467))   // the zeros before the sound do not count
+        guard case .record(let named) = try CLIParser.parse(["record", "--device", "MacBook Pro Microphone"]),
+            case .record(let any) = try CLIParser.parse(["record", "--device", "default"]),
+            case .record(let none) = try CLIParser.parse(["record"])
+        else { return XCTFail("record expected") }
+        XCTAssertEqual(named.device, "MacBook Pro Microphone")
+        XCTAssertEqual(any.device, "")
+        XCTAssertNil(none.device)
+    }
+
     func testSpeechStartsAndEndsOnce() {
         var stretch = SpeechStretch()
         let quiet = [Float](repeating: 0, count: 1_600)

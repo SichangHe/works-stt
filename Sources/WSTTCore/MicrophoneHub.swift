@@ -13,15 +13,20 @@ final class MicrophoneHub: @unchecked Sendable {
     private let lock = NSLock()
     private var capture: MicrophoneCapture?
     private var subscribers: [UUID: BoundedAsyncStream<[Float]>] = [:]
+    private var listeners: [UUID: @Sendable (String) -> Void] = [:]
+    private var device: String?
 
-    /// A take joining a running capture gets that capture's echo-cancellation setting.
-    func subscribe(echoCancellation: Bool) throws -> (id: UUID, samples: AsyncThrowingStream<[Float], Error>) {
+    /// A take joining a running capture gets that capture's echo-cancellation setting and device.
+    /// `onDevice` gets the name of the device recorded from, at the start and after each change.
+    func subscribe(
+        echoCancellation: Bool, deviceName: String? = nil, onDevice: (@Sendable (String) -> Void)? = nil
+    ) throws -> (id: UUID, samples: AsyncThrowingStream<[Float], Error>) {
         lock.lock()
         defer { lock.unlock() }
         let id = UUID()
         let queue = BoundedAsyncStream<[Float]>(capacity: Self.queuedChunks, overflowError: RecorderError.captureOverrun)
         if capture == nil {
-            let fresh = MicrophoneCapture(echoCancellation: echoCancellation)
+            let fresh = MicrophoneCapture(echoCancellation: echoCancellation, deviceName: deviceName) { [weak self] in self?.report($0) }
             let buffers = try fresh.start()
             capture = fresh
             Task.detached(priority: .userInitiated) { [self] in
@@ -35,8 +40,10 @@ final class MicrophoneHub: @unchecked Sendable {
             }
         } else {
             MicrophoneCapture.log("joining the running capture")
+            if let device { onDevice?(device) }
         }
         subscribers[id] = queue
+        listeners[id] = onDevice
         return (id, queue.stream)
     }
 
@@ -44,17 +51,30 @@ final class MicrophoneHub: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         subscribers.removeValue(forKey: id)?.finish()
+        listeners.removeValue(forKey: id)
         if subscribers.isEmpty {
             capture?.stop()
             capture = nil
+            device = nil
         }
+    }
+
+    private func report(_ name: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard capture != nil else { return }
+        device = name
+        for listener in listeners.values { listener(name) }
     }
 
     private func broadcast(_ samples: [Float]) {
         lock.lock()
         defer { lock.unlock() }
         // A subscriber that fell behind is finished with captureOverrun by its queue; drop it.
-        for (id, queue) in subscribers where queue.yield(samples) != .enqueued { subscribers.removeValue(forKey: id) }
+        for (id, queue) in subscribers where queue.yield(samples) != .enqueued {
+            subscribers.removeValue(forKey: id)
+            listeners.removeValue(forKey: id)
+        }
     }
 
     /// The capture ended by itself (the device went away for good) or failed: end every take on it.
@@ -65,7 +85,9 @@ final class MicrophoneHub: @unchecked Sendable {
         if let error { MicrophoneCapture.log("capture failed: \(error.localizedDescription)") }
         for queue in subscribers.values { queue.finish() }
         subscribers.removeAll()
+        listeners.removeAll()
         capture?.stop()
         capture = nil
+        device = nil
     }
 }
