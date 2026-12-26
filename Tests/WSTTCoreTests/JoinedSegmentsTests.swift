@@ -126,10 +126,14 @@ final class JoinedSegmentsTests: XCTestCase {
         let audio = (0..<160_000).map { i -> Float in
             i < 3_200 ? 0 : (0.001 + 0.0008 * sin(Float(i) * 0.0004)) * sin(Float(i) * 0.1)
         }
-        let session = Qwen3Session(engine: Task<any Qwen3Engine, Error> { Engine() }, language: nil, keepAudio: false, live: true)
+        let cuts = Texts()
+        let session = Qwen3Session(
+            engine: Task<any Qwen3Engine, Error> { Engine() }, language: nil, keepAudio: false, live: true, onSegment: { cuts.add("\($0.endSample)") })
         for start in stride(from: 0, to: audio.count, by: 1_600) { session.append(Array(audio[start..<(start + 1_600)])) }
-        let first = try await session.finish()[0]
-        XCTAssertTrue((104_000...128_000).contains(first.endSample), "cut at \(first.endSample)")
+        let segments = try await session.finish()
+        XCTAssertEqual(segments, [], "noise gives no text")
+        let first = try XCTUnwrap(cuts.all.compactMap { Int($0) }.min())
+        XCTAssertTrue((104_000...128_000).contains(first), "cut at \(first)")
     }
 
     /// Counts its jobs and takes a moment for each.
