@@ -456,6 +456,26 @@ final class JoinedSegmentsTests: XCTestCase {
         }
     }
 
+    func testSoundThatIsNoSpeechIsNotDecoded() async throws {
+        for (speechAt, spottedAt, words): (ClosedRange<Double>?, Double?, Bool) in [(nil, nil, false), (12...13, nil, true), (nil, 12, true)] {
+            let counting = Counting()
+            let session = Qwen3Session(
+                engine: Task<any Qwen3Engine, Error> { counting }, language: nil, keepAudio: false, live: true, onTail: { _ in })
+            let noise = (0..<320_000).map { 0.05 * sin(Float($0) * 0.1) }   // 20 s as loud as speech
+            for start in stride(from: 0, to: noise.count, by: 1_600) {
+                let now = Double(start) / 16_000
+                session.detectorSays(speaking: speechAt?.contains(now) == true, next: 1_600)
+                session.append(Array(noise[start..<(start + 1_600)]))
+                if let spottedAt, abs(now - spottedAt) < 0.01 { session.wordSpotted(at: session.samplesReceived) }
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            let segments = try await session.finish()
+            XCTAssertEqual(!segments.isEmpty, words, "speech \(String(describing: speechAt)), word \(String(describing: spottedAt))")
+            let runs = await counting.lengths.count
+            XCTAssertEqual(runs > 0, words)
+        }
+    }
+
     func testSpeechStartsAndEndsOnce() {
         var stretch = SpeechStretch()
         let quiet = [Float](repeating: 0, count: 1_600)

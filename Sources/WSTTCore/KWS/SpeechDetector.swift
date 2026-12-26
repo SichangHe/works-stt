@@ -7,16 +7,18 @@ import Foundation
 /// it hears at least 98% of 0.4 s bits of speech down to 0.003 RMS. One thread calls `feed`.
 public final class SpeechDetector: @unchecked Sendable {
     private let handle: OpaquePointer
-    private var speaking = false
+    private(set) var speaking = false
 
-    init(modelPath: String) throws {
+    /// Lower values miss less speech and start on more noise. 0.3 and 0.05 s: on 33% of the noises above, and on all of 2,400
+    /// five-second sentences mixed with noise up to as loud as they are.
+    init(modelPath: String, threshold: Float = 0.5, shortest: Float = 0.1) throws {
         let model = strdup(modelPath)!
         let provider = strdup("cpu")!
         defer { free(model); free(provider) }
         var config = SherpaOnnxVadModelConfig()
         config.silero_vad.model = UnsafePointer(model)
-        config.silero_vad.threshold = 0.5
-        config.silero_vad.min_speech_duration = 0.1
+        config.silero_vad.threshold = threshold
+        config.silero_vad.min_speech_duration = shortest
         config.silero_vad.min_silence_duration = 0.5
         config.silero_vad.window_size = 512
         config.silero_vad.max_speech_duration = 20
@@ -30,6 +32,7 @@ public final class SpeechDetector: @unchecked Sendable {
     deinit { SherpaOnnxDestroyVoiceActivityDetector(handle) }
 
     /// True where speech starts, false where it ends (after 0.5 s without it), else nil.
+    @discardableResult
     func feed(_ samples: [Float]) -> Bool? {
         guard !samples.isEmpty else { return nil }
         samples.withUnsafeBufferPointer { SherpaOnnxVoiceActivityDetectorAcceptWaveform(handle, $0.baseAddress, Int32($0.count)) }

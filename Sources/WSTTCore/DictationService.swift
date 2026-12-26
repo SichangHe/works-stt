@@ -85,7 +85,8 @@ public actor DictationService {
             onPartial: { text in
                 Self.log("partial: \(text)")
                 PartialWindow.update(text)
-            })
+            },
+            gate: speechDetector(threshold: 0.3, shortest: 0.05))
         PartialWindow.update("")
         Self.log(String(format: "recording started %.0f ms after the command", Date().timeIntervalSince(began) * 1000))
         Earcon.start.play()
@@ -131,8 +132,8 @@ public actor DictationService {
         }
     }
 
-    /// The speech detector for one take in standby, or `nil` until its model is there: then loudness decides.
-    private func speechDetector() -> SpeechDetector? {
+    /// A speech detector for one take, or `nil` until its model is there: then loudness decides.
+    private func speechDetector(threshold: Float = 0.5, shortest: Float = 0.1) -> SpeechDetector? {
         guard let path = SpeechAssets.cached() else {
             Self.log("speech detector not installed; downloading it for the next take, loudness decides in this one")
             Task.detached {
@@ -141,7 +142,7 @@ public actor DictationService {
             return nil
         }
         do {
-            return try SpeechDetector(modelPath: path)
+            return try SpeechDetector(modelPath: path, threshold: threshold, shortest: shortest)
         } catch {
             Self.log("loudness decides what is speech in this take: \(error.localizedDescription)")
             return nil
@@ -218,7 +219,7 @@ public actor DictationService {
                 keywords: keywordDetector(request.keywords),
                 onKeyword: { connection.send("K", $0) },
                 onCommit: { connection.send("S", SegmentEvent(index: $0.index, start: $0.startSeconds, text: $0.text)) },
-                onJoined: onJoined, standby: request.standby, speech: request.standby == nil ? nil : speechDetector(),
+                onJoined: onJoined, standby: request.standby, speech: request.standby == nil ? nil : speechDetector(), gate: speechDetector(threshold: 0.3, shortest: 0.05),
                 reportsDevice: request.device != nil, audioPipe: request.audioTo.map(AudioPipe.init(path:)),
                 onMode: { connection.send("M", ModeEvent(event: $0, seconds: $1)) })
             // Stop when the client sends an empty line or disconnects, or when the input ends by itself: a file, or a lost

@@ -51,6 +51,7 @@ public final class DictationTake: @unchecked Sendable {
         onJoined: (@Sendable (JoinedSegments) -> Void)? = nil,
         standby: [String]? = nil,
         speech: SpeechDetector? = nil,
+        gate: SpeechDetector? = nil,
         reportsDevice: Bool = false,
         audioPipe: AudioPipe? = nil,
         onMode: (@Sendable (String, Double) -> Void)? = nil
@@ -110,13 +111,17 @@ public final class DictationTake: @unchecked Sendable {
         if standby != nil, !canStandBy { session.reportDone() }
         let watchesSpeech = canStandBy
         let session = self.session
-        consumer = Task { [micSamples, fileBuffers, speech] in
+        consumer = Task { [micSamples, fileBuffers, speech, gate] in
             var chunker = DiarizationChunker()
             var stretch = SpeechStretch()   // until the detector's model is downloaded
             var liveSamples = 0
             defer { audioPipe?.finish() }
             func take(_ samples: [Float]) {
                 audioPipe?.send(samples)
+                if let gate {   // before the audio, so that a cut in it knows
+                    gate.feed(samples)
+                    session.detectorSays(speaking: gate.speaking, next: samples.count)
+                }
                 session.append(samples)
                 if let keywords, let onKeyword {
                     for hit in keywords.feed(samples) {

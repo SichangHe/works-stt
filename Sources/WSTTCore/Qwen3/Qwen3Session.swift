@@ -85,6 +85,8 @@ public final class Qwen3Session: @unchecked Sendable {
     /// End of the newest sound that may be speech, in samples of the take.
     private var lastSound = 0
     private var lastSpotted = 0
+    /// End of the newest speech the detector noticed; nil: no detector, loudness decides alone.
+    private var lastSpeech: Int?
     private var partialNumber = 0
     private var lastPartial = Date.distantPast
     private var partialEnded = Date.distantPast
@@ -254,10 +256,19 @@ public final class Qwen3Session: @unchecked Sendable {
     public func wordSpotted(at: Int) {
         lock.lock()
         newestWord = max(newestWord, at)
-        if lastSound < at - Self.rate {
+        if lastHeard < at - Self.rate {
             lastSpotted = min(at, total)
             lastSound = lastSpotted
+            if lastSpeech != nil { lastSpeech = lastSpotted }
         }
+        lock.unlock()
+    }
+
+    /// A speech detector listens too, and `speaking` is what it says about the next `count` samples, before they are
+    /// appended. Sound that it never takes for speech is not decoded: from noise alone the model writes sentences nobody said.
+    public func detectorSays(speaking: Bool, next count: Int) {
+        lock.lock()
+        lastSpeech = speaking ? total + count : lastSpeech ?? 0
         lock.unlock()
     }
 
@@ -293,8 +304,10 @@ public final class Qwen3Session: @unchecked Sendable {
         // Audio in standby is nobody's text, and a word may still wake the model from 3 s before it.
         if standingBy { return standbySince }
         let heard = max(live, pendingStart)
-        let nothingAfter = lastSound <= pendingStart || live >= lastSound + Self.heardPause
-        return nothingAfter ? max(heard, min(measured, settled)) : heard
+        let nothingAfter = !hasSound || live >= lastHeard + Self.heardPause
+        // The detector needs a moment to notice that speech began.
+        let unsure = lastSpeech == nil ? 0 : Self.rate * 3 / 10
+        return nothingAfter ? max(heard, min(measured, settled) - unsure) : heard
     }
 
     /// Flushes the tail, waits for every segment, and returns them in order.
@@ -362,7 +375,10 @@ public final class Qwen3Session: @unchecked Sendable {
         return max(0.0015, min(0.006, 1.5 * levels.sorted()[levels.count / 10]))
     }
 
-    private var hasSound: Bool { lastSound > pendingStart }
+    /// End of the newest sound that may be speech: loud enough and, with a detector, taken for speech by it.
+    private var lastHeard: Int { lastSpeech.map { min($0, lastSound) } ?? lastSound }
+
+    private var hasSound: Bool { lastHeard > pendingStart }
 
     /// Text to send again without decoding: clients end an utterance on a repeated partial, and take the stream for
     /// dead without any. Nil when it is too early, or while a segment still is on its way.
@@ -618,7 +634,7 @@ public final class Qwen3Session: @unchecked Sendable {
     /// The newest partial heard all sound before `cut` and a little silence after it.
     private func heardAll(upTo cut: Int) -> Bool {
         guard let heard, heard.count <= cut else { return false }
-        return pendingStart + heard.count >= lastSound + Self.heardPause
+        return pendingStart + heard.count >= lastHeard + Self.heardPause
     }
 
     /// Only a pause in this part of `pending`, in each 0.1 s of it.
