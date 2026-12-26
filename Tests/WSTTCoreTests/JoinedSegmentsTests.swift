@@ -224,6 +224,33 @@ final class JoinedSegmentsTests: XCTestCase {
         _ = try await session.finish()
     }
 
+    func testTheHighPassKeepsWordsAndDropsRumble() {
+        func gain(_ hertz: Double) -> Float {
+            var filter = HighPass(cutoff: 150, rate: 16_000)
+            let out = filter.filter((0..<32_000).map { Float(sin(2 * Double.pi * hertz * Double($0) / 16_000)) }[...])
+            return out[16_000...].map(abs).max()!
+        }
+        XCTAssertLessThan(gain(40), 0.08)
+        XCTAssertEqual(gain(150), 0.707, accuracy: 0.02)
+        XCTAssertGreaterThan(gain(400), 0.98)
+        XCTAssertGreaterThan(gain(4_000), 0.99)
+    }
+
+    func testARoomThatSwingsIsNotDecoded() async throws {
+        let counting = Counting()
+        let session = Qwen3Session(
+            engine: Task<any Qwen3Engine, Error> { counting }, language: nil, keepAudio: false, live: true, onTail: { _ in })
+        // Mostly 0.0002, a tenth of the time 0.0012, over a rumble of 0.003 at 40 Hz.
+        let audio = (0..<320_000).map { i -> Float in
+            let level: Float = i / 1_600 % 10 == 7 ? 0.0012 : 0.0002
+            return 1.414 * (level * sin(Float(i % 16_000) * 0.1963495) + 0.003 * sin(Float(i % 16_000) * 0.01570796))
+        }
+        try await feed(session, audio, pause: 2)
+        let lengths = await counting.lengths
+        XCTAssertEqual(lengths, [])
+        _ = try await session.finish()
+    }
+
     func testNoWordsAreMadeOfRoomNoise() async throws {
         for (live, gain): (Bool, Float) in [(true, 1), (true, 4), (false, 1)] {   // the engine answers any audio with words
             let session = Qwen3Session(

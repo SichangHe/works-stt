@@ -77,8 +77,9 @@ public final class Qwen3Session: @unchecked Sendable {
     private var sent: (text: String, tail: String, at: Date)?
     /// Partials decoded for the unfinished segment.
     private var hearings = 0
-    /// Loudness of the 0.1 s frames of the last 10 s.
+    /// Loudness above 150 Hz of the 0.1 s frames of the last 10 s: rooms rumble below that, words do not need it.
     private var levels: [Float] = []
+    private var highPass = HighPass(cutoff: 150, rate: Double(Qwen3Session.rate))
     private var measured = 0
     /// End of the newest sound that may be speech, in samples of the take.
     private var lastSound = 0
@@ -212,9 +213,10 @@ public final class Qwen3Session: @unchecked Sendable {
             let rms = Self.rms(unmeasured[index..<(index + frame)])
             noiseFloor = min(noiseFloor, max(rms, 1e-4))
             measured += frame
-            levels.append(rms)
+            let level = Self.rms(highPass.filter(unmeasured[index..<(index + frame)])[...])
+            levels.append(level)
             if levels.count > 100 { levels.removeFirst() }
-            if rms >= soundLimit() { lastSound = max(lastSound, measured) }
+            if level >= soundLimit() { lastSound = max(lastSound, measured) }
             if measured == Self.framesToKnowRoom * frame {   // the start was judged without knowing the room: judge it again
                 let limit = soundLimit()
                 lastSound = max(lastSpotted, ((levels.lastIndex { $0 >= limit } ?? -1) + 1) * frame)
@@ -226,15 +228,14 @@ public final class Qwen3Session: @unchecked Sendable {
         unmeasured.removeFirst(index)
     }
 
-    /// Loudness from which a 0.1 s frame may hold speech and is worth the model's work. In silence the model ran without
-    /// a break before: 87 % of an M3's GPU (2026-12-25). Speech there was 0.014 to 0.11, the room 0.0005 to 0.0013.
-    /// Lower than `quietLimit`, as a mistake here loses words: sound far above the quietest tenth of the last 10 s also
-    /// counts, for quiet microphones. In a louder room its steady noise does not count.
+    /// Loudness above 150 Hz from which a 0.1 s frame may hold speech and is worth the model's work. In silence the model
+    /// ran without a break before: 87 % of an M3's GPU (2026-12-25). One frame is enough, as a mistake here loses words.
+    /// 0.0015: 13 of 72 clips of a real quiet room reached it, words mixed into that room from 0.002 on were all found
+    /// (2026-12-26); 0.0005 without the filter took 37 of the 72 for speech. Steady noise of a louder room does not count.
     /// From noise alone the model writes sentences ("So, I'm going to go to the bathroom.").
     private func soundLimit() -> Float {
-        guard levels.count >= Self.framesToKnowRoom else { return 0.0005 }
-        let room = levels.sorted()[levels.count / 10]
-        return max(min(0.002, max(0.0005, 4 * room)), min(0.006, 1.5 * room))
+        guard levels.count >= Self.framesToKnowRoom else { return 0.0015 }
+        return max(0.0015, min(0.006, 1.5 * levels.sorted()[levels.count / 10]))
     }
 
     private var hasSound: Bool { lastSound > pendingStart }
@@ -484,5 +485,32 @@ public final class Qwen3Session: @unchecked Sendable {
         guard start >= 0, start < end else { return false }
         let limit = quietLimit()
         return stride(from: start, to: end, by: Self.rate / 10).allSatisfy { Self.rms(pending[$0..<min(end, $0 + Self.rate / 10)]) < limit }
+    }
+}
+
+/// Second-order Butterworth high-pass that keeps its state from one piece of audio to the next.
+struct HighPass {
+    private let b0, b1, a1, a2: Float
+    private var x1: Float = 0, x2: Float = 0, y1: Float = 0, y2: Float = 0
+
+    init(cutoff: Double, rate: Double) {
+        let w = 2 * Double.pi * cutoff / rate
+        let alpha = sin(w) / 2.0.squareRoot()
+        let a0 = 1 + alpha
+        b0 = Float((1 + cos(w)) / 2 / a0)
+        b1 = Float(-(1 + cos(w)) / a0)
+        a1 = Float(-2 * cos(w) / a0)
+        a2 = Float((1 - alpha) / a0)
+    }
+
+    mutating func filter(_ samples: ArraySlice<Float>) -> [Float] {
+        var out: [Float] = []
+        out.reserveCapacity(samples.count)
+        for x in samples {
+            let y = b0 * (x + x2) + b1 * x1 - a1 * y1 - a2 * y2
+            (x2, x1, y2, y1) = (x1, x, y1, y)
+            out.append(y)
+        }
+        return out
     }
 }
