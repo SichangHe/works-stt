@@ -61,10 +61,13 @@ public final class DictationTake: @unchecked Sendable {
             let labelled = onSegment
             onSegment = { segment in labelled?(segment); commit(segment) }
         }
+        var onDone: (@Sendable (Int) -> Void)?
+        if standby != nil, let onMode { onDone = { onMode("done:", Double($0) / 16_000) } }
         session = Qwen3Session(
             engine: engine, language: language, keepAudio: diarizer != nil, live: dropsLateSpeech,
             standby: standby != nil && keywords != nil, onPartial: onPartial,
-            onTail: onTail, onSegment: onSegment, onJoined: onJoined)
+            onTail: onTail, onSegment: onSegment, onJoined: onJoined,
+            onDone: onDone)
         var micSamples: AsyncThrowingStream<[Float], Error>?
         var fileBuffers: AsyncThrowingStream<AVAudioPCMBuffer, Error>?
         switch input {
@@ -92,6 +95,7 @@ public final class DictationTake: @unchecked Sendable {
         canStandBy = standby != nil && keywords != nil   // without a spotter nothing could wake the model
         self.onMode = onMode
         if standby != nil { onMode?(canStandBy ? "mode: standby" : "mode: live", 0) }
+        if standby != nil, !canStandBy { session.reportDone() }
         let watchesSpeech = canStandBy
         let session = self.session
         consumer = Task { [micSamples, fileBuffers, speech] in
@@ -106,9 +110,13 @@ public final class DictationTake: @unchecked Sendable {
                         let start = standby?.contains(hit.word) == true ? session.wake(at: at) : nil
                         session.wordSpotted(at: at)
                         onKeyword(hit)
-                        if let start { onMode?("mode: live", Double(start) / 16_000) }
+                        if let start {
+                            onMode?("mode: live", Double(start) / 16_000)
+                            session.reportDone()
+                        }
                     }
                 }
+                session.settle()
                 if watchesSpeech {   // a client that forgot `standby` would let the model run on unseen
                     let before = liveSamples / (300 * 16_000)
                     liveSamples = session.isStandingBy ? 0 : liveSamples + samples.count
@@ -138,6 +146,7 @@ public final class DictationTake: @unchecked Sendable {
 
     /// A mode was opened by hand, or none is open any more.
     func set(_ command: StandbyCommand) {
+        defer { session.reportDone() }
         guard canStandBy else {
             onMode?("mode: live", Double(session.samplesReceived) / 16_000)
             return

@@ -319,6 +319,42 @@ final class JoinedSegmentsTests: XCTestCase {
         XCTAssertTrue(usage.contains("--standby"))
     }
 
+    func testDoneNeverComesBeforeTheText() async throws {
+        let log = Texts()
+        let session = Qwen3Session(
+            engine: Task<any Qwen3Engine, Error> { Counting() }, language: nil, keepAudio: false, live: true, standby: true,
+            onPartial: { if !$0.isEmpty { log.add("text") } }, onSegment: { if !$0.text.isEmpty { log.add("text") } },
+            onDone: { log.add("\($0)") })
+        func hear(_ audio: [Float]) async throws {
+            for start in stride(from: 0, to: audio.count, by: 1_600) {
+                session.append(Array(audio[start..<min(audio.count, start + 1_600)]))
+                session.settle()
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        let word = (0..<16_000).map { 0.1 * sin(Float($0) * 0.1) }
+        try await hear(room(5) + word)
+        XCTAssertEqual(log.all.filter { $0 != "0" }, [], "standby is nobody's text")
+        let said = session.samplesReceived
+        let start = try XCTUnwrap(session.wake(at: said))
+        session.wordSpotted(at: said)
+        session.reportDone()
+        XCTAssertEqual(log.all.last, "\(start)")
+        try await hear(room(4))
+        let live = log.all
+        let first = try XCTUnwrap(live.firstIndex(of: "text"))
+        XCTAssertTrue(live[..<first].allSatisfy { Int($0)! <= start }, "\(live)")
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(live.last { $0 != "text" }.flatMap { Int($0) }), said)
+        try await hear(word)
+        let rest = try XCTUnwrap(session.standBy(after: said))
+        session.reportDone()
+        _ = try await session.finish()
+        session.reportDone()
+        let numbers = log.all.compactMap { Int($0) }
+        XCTAssertEqual(numbers, numbers.sorted())
+        XCTAssertGreaterThanOrEqual(numbers.last ?? 0, rest)
+    }
+
     func testSpeechStartsAndEndsOnce() {
         var stretch = SpeechStretch()
         let quiet = [Float](repeating: 0, count: 1_600)

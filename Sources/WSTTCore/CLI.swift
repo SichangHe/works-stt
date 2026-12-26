@@ -277,7 +277,8 @@ usage:
          ATTENTION, POTATO, TOMATO, TORNADO: --no-kws, --keywords FILE (default ~/.config/wstt/keywords.txt),
          --kws-threshold 0.25. FILE lines are `▁AT T ENT ION [:boost] [#threshold] @TAG` (BPE pieces)
               [--standby WORD,...]          only the spotter runs until it hears a WORD: `mode: live SECONDS`; the lines
-                                        `live` and `standby SECONDS` on stdin switch too (see README)
+                                        `live` and `standby SECONDS` on stdin switch too; `done: SECONDS`: all speech before it
+                                        is in the text printed so far (see README)
   wstt transcribe FILE... [--diarize]
   wstt transcribe FILE --background         up to 30 s of audio nobody waits for: other work goes first (MLX only)
   wstt profile-model MODEL.mlmodelc... [--compute ane|gpu|cpu|all]
