@@ -57,6 +57,8 @@ public struct RecordOptions: Equatable, Sendable {
     public let standby: [String]?
     /// The microphone's name, "" for the default input; nil: the default input, and the device in use is not printed.
     public let device: String?
+    /// A named pipe that gets the take's sound.
+    public let audioTo: String?
     public var diarize: Bool { model.diarize }
     public var compute: ComputePolicy { model.compute }
 }
@@ -156,7 +158,8 @@ public enum CLIParser {
                     keywords: parsed.keywords,
                     join: parsed.join,
                     standby: parsed.standby,
-                    device: parsed.device
+                    device: parsed.device,
+                    audioTo: parsed.audioTo
                 ))
         case "profile-model":
             let parsed = try parseShared(rest, allowsDiarization: false, allowsInput: false)
@@ -175,7 +178,7 @@ public enum CLIParser {
         allowsInput: Bool
     ) throws -> (
         paths: [String], inputPath: String?, speed: Double,
-        model: ModelOptions, output: OutputOptions, keywords: KeywordOptions, join: Bool, background: Bool, standby: [String]?, device: String?
+        model: ModelOptions, output: OutputOptions, keywords: KeywordOptions, join: Bool, background: Bool, standby: [String]?, device: String?, audioTo: String?
     ) {
         var paths: [String] = []
         var inputPath: String?
@@ -187,6 +190,7 @@ public enum CLIParser {
         var background = false
         var standby: [String]?
         var device: String?
+        var audioTo: String?
         var index = 0
         while index < arguments.count {
             let argument = arguments[index]
@@ -229,6 +233,10 @@ public enum CLIParser {
                 index += 1
                 guard index < arguments.count else { throw CLIError.missingValue(argument) }
                 device = arguments[index] == "default" ? "" : arguments[index]
+            case "--audio-to" where allowsInput:
+                index += 1
+                guard index < arguments.count else { throw CLIError.missingValue(argument) }
+                audioTo = arguments[index]
             case "--no-kws" where allowsInput:
                 keywords.enabled = false
             case "--keywords" where allowsInput:
@@ -263,7 +271,7 @@ public enum CLIParser {
             index += 1
         }
         if let standby, !keywords.enabled { throw CLIError.invalidValue("--standby", "\(standby.joined(separator: ",")) with --no-kws") }
-        return (paths, inputPath, speed, model, output, keywords, join, background, standby, device)
+        return (paths, inputPath, speed, model, output, keywords, join, background, standby, device, audioTo)
     }
 }
 
@@ -288,6 +296,7 @@ usage:
                                         `live` and `standby SECONDS` on stdin switch too (see README)
               [--device NAME|default]       record from this microphone while it is connected, else the default input;
                                         prints `mic: NAME SECONDS` at the start and at each change
+              [--audio-to PIPE]             also write the sound to this named pipe: 16 kHz mono s16le; the take never waits for it
   wstt transcribe FILE... [--diarize]
   wstt transcribe FILE --background         up to 30 s of audio nobody waits for: other work goes first (MLX only)
   wstt profile-model MODEL.mlmodelc... [--compute ane|gpu|cpu|all]

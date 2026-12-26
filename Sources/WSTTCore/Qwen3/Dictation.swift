@@ -52,6 +52,7 @@ public final class DictationTake: @unchecked Sendable {
         standby: [String]? = nil,
         speech: SpeechDetector? = nil,
         reportsDevice: Bool = false,
+        audioPipe: AudioPipe? = nil,
         onMode: (@Sendable (String, Double) -> Void)? = nil
     ) throws {
         self.engine = engine
@@ -105,7 +106,9 @@ public final class DictationTake: @unchecked Sendable {
             var chunker = DiarizationChunker()
             var stretch = SpeechStretch()   // until the detector's model is downloaded
             var liveSamples = 0
+            defer { audioPipe?.finish() }
             func take(_ samples: [Float]) {
+                audioPipe?.send(samples)
                 session.append(samples)
                 if let keywords, let onKeyword {
                     for hit in keywords.feed(samples) {

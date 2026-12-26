@@ -84,6 +84,7 @@ struct WSTTMain {
             request.join = options.join ? true : nil
             request.standby = options.standby
             request.device = options.device
+            request.audioTo = options.audioTo.map { absolute($0) }
             var commands: AsyncStream<String>?
             if options.standby != nil {
                 let (stream, continuation) = AsyncStream<String>.makeStream()

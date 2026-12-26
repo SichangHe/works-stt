@@ -338,6 +338,50 @@ final class JoinedSegmentsTests: XCTestCase {
         XCTAssertEqual(named.device, "MacBook Pro Microphone")
         XCTAssertEqual(any.device, "")
         XCTAssertNil(none.device)
+        XCTAssertNil(none.audioTo)
+    }
+
+    func testTheAudioPipeNeverBlocksAndKeepsTheClock() throws {
+        signal(SIGPIPE, SIG_IGN)
+        let path = NSTemporaryDirectory() + "wstt-pipe-\(UUID().uuidString)"
+        XCTAssertEqual(mkfifo(path, 0o600), 0)
+        defer { unlink(path) }
+        let pipe = AudioPipe(path: path)
+        func second(_ value: Float) -> [Float] { [Float](repeating: value, count: 16_000) }
+        func readAll(_ fd: Int32) -> [Int16] {
+            var bytes: [UInt8] = []
+            var buffer = [UInt8](repeating: 0, count: 65_536)
+            var idle = 0
+            while idle < 10 {
+                let count = read(fd, &buffer, buffer.count)
+                if count > 0 { bytes += buffer[0..<count]; idle = 0 } else { idle += 1; usleep(20_000) }
+            }
+            return stride(from: 0, to: bytes.count - 1, by: 2).map { Int16(bitPattern: UInt16(bytes[$0]) | UInt16(bytes[$0 + 1]) << 8) }
+        }
+        pipe.send(second(0.9))   // nobody reads: dropped
+        usleep(300_000)
+        let first = open(path, O_RDONLY | O_NONBLOCK)
+        for _ in 0..<15 { pipe.send(second(0.5)) }   // 15 s into a pipe that holds 2 s
+        usleep(200_000)
+        var heard = readAll(first)
+        pipe.send(second(0.25))
+        heard += readAll(first)
+        pipe.send(second(0.25))
+        heard += readAll(first)
+        for _ in 0..<12 { pipe.send([]); usleep(20_000); heard += readAll(first) }
+        XCTAssertEqual(heard.count, 17 * 16_000)
+        XCTAssertEqual(heard.first, 16_383)
+        XCTAssertTrue(heard.contains(0))
+        XCTAssertEqual(heard.last, 8_191)
+        close(first)
+        pipe.send(second(0.5))   // the reader has gone
+        usleep(300_000)
+        let next = open(path, O_RDONLY | O_NONBLOCK)
+        defer { close(next) }
+        pipe.send(second(0.125))
+        usleep(100_000)
+        XCTAssertEqual(readAll(next).first, 4_095)
+        pipe.finish()
     }
 
     func testSpeechStartsAndEndsOnce() {

@@ -34,9 +34,9 @@ public final class MicrophoneCapture: @unchecked Sendable {
     private var watch = DeadCaptureWatch()
     private var failingSince: Double?
     private var nextTry = 0.0
-    private var filledUntil = 0.0
+    private var gapFrom: Double?
 
-    private struct Heard { var last = 0.0; var sound = false; var any = false }
+    private struct Heard { var last = 0.0; var sound = false; var any = false; var gapFrom: Double? }
     private let heardLock = NSLock()
     private var heard = Heard()
 
@@ -107,7 +107,8 @@ public final class MicrophoneCapture: @unchecked Sendable {
         let now = Self.now
         guard engine != nil else {
             // The takes' clock and their silence rules run on samples, so the time without a device is silence.
-            fillSilence(until: now)
+            if let from = gapFrom, let silence = Self.silence(seconds: now - from) { _ = buffers.yield(silence) }
+            gapFrom = now
             if now >= nextTry { reopen(nil) }
             return
         }
@@ -135,6 +136,11 @@ public final class MicrophoneCapture: @unchecked Sendable {
     /// can take a moment to settle, so failures are tried again for a minute; then the take ends with the audio so far.
     private func reopen(_ reason: String?) {
         if let reason { Self.log("\(reason); opening the microphone again") }
+        if engine != nil {
+            heardLock.lock()
+            gapFrom = heard.last
+            heardLock.unlock()
+        }
         close()
         do {
             try open()
@@ -143,7 +149,6 @@ public final class MicrophoneCapture: @unchecked Sendable {
             close()
             let now = Self.now
             let since = failingSince ?? now
-            if failingSince == nil { filledUntil = now }
             failingSince = since
             Self.log("could not open the microphone: \(error.localizedDescription)")
             if now - since > Self.giveUpSeconds {
@@ -154,15 +159,14 @@ public final class MicrophoneCapture: @unchecked Sendable {
         }
     }
 
-    private func fillSilence(until now: Double) {
-        let frames = AVAudioFrameCount(min(5, now - filledUntil) * 16_000)
+    private static func silence(seconds: Double) -> AVAudioPCMBuffer? {
+        let frames = AVAudioFrameCount(max(0, min(5, seconds)) * 16_000)
         guard frames > 0, let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false),
             let silence = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames), let samples = silence.floatChannelData?[0]
-        else { return }
+        else { return nil }
         silence.frameLength = frames
         samples.update(repeating: 0, count: Int(frames))
-        filledUntil = now
-        _ = buffers.yield(silence)
+        return silence
     }
 
     /// Opens the wanted device. With voice processing, a failure tries once more without it.
@@ -207,13 +211,14 @@ public final class MicrophoneCapture: @unchecked Sendable {
         }
         input.installTap(onBus: 0, bufferSize: 4096, format: format) { [weak self] buffer, _ in
             guard let self, let copy = buffer.detachedFirstChannel() else { return }
-            noteSound(copy)
+            // The time without a microphone becomes silence, so the take's clock stays right and no two words run together.
+            if let gap = noteSound(copy), let silence = Self.silence(seconds: gap) { _ = buffers.yield(silence) }
             // When full, the stream has ended with captureOverrun; the hub then ends the takes, which keep their audio so far.
             if buffers.yield(copy) == .dropped { Self.log("the capture queue is full; ending the capture") }
         }
         let tStart = Date()
         heardLock.lock()
-        heard = Heard(last: Self.now)
+        heard = Heard(last: Self.now, gapFrom: gapFrom)
         heardLock.unlock()
         engine.prepare()
         try engine.start()
@@ -235,16 +240,20 @@ public final class MicrophoneCapture: @unchecked Sendable {
         reports.async { [onDevice] in onDevice(name) }
     }
 
-    private func noteSound(_ buffer: AVAudioPCMBuffer) {
+    /// The seconds without sound data before `buffer`, once after each reopening.
+    private func noteSound(_ buffer: AVAudioPCMBuffer) -> Double? {
         var sound = false
         if let samples = buffer.floatChannelData?[0] {
             for index in 0..<Int(buffer.frameLength) where samples[index] != 0 { sound = true; break }
         }
         heardLock.lock()
+        defer { heardLock.unlock() }
         heard.last = Self.now
         heard.any = true
         heard.sound = heard.sound || sound
-        heardLock.unlock()
+        guard let from = heard.gapFrom else { return nil }
+        heard.gapFrom = nil
+        return heard.last - from - Double(buffer.frameLength) / buffer.format.sampleRate
     }
 }
 

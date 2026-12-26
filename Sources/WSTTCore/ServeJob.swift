@@ -27,6 +27,8 @@ public struct JobRequest: Codable, Sendable {
     /// `record`: the microphone's name, "" for the default input; then `M` messages `mic: NAME` tell the device in use.
     /// `nil`: the default input, no such messages (also what an older client sends).
     public var device: String?
+    /// `record`: a named pipe that gets the sound as 16 kHz mono s16le; `nil`: none.
+    public var audioTo: String?
     /// `transcribe`: let every other job go first; `nil` is off.
     public var background: Bool?
 
