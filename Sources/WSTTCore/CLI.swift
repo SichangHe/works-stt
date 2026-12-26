@@ -293,7 +293,8 @@ usage:
          ATTENTION, POTATO, TOMATO, TORNADO: --no-kws, --keywords FILE (default ~/.config/wstt/keywords.txt),
          --kws-threshold 0.25. FILE lines are `▁AT T ENT ION [:boost] [#threshold] @TAG` (BPE pieces)
               [--standby WORD,...]          only the spotter runs until it hears a WORD: `mode: live SECONDS`; the lines
-                                        `live` and `standby SECONDS` on stdin switch too (see README)
+                                        `live` and `standby SECONDS` on stdin switch too; `done: SECONDS`: all speech before it
+                                        is in the text printed so far (see README)
               [--device NAME|default]       record from this microphone while it is connected, else the default input;
                                         prints `mic: NAME SECONDS` at the start and at each change
               [--audio-to PIPE]             also write the sound to this named pipe: 16 kHz mono s16le; the take never waits for it

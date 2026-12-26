@@ -5,7 +5,7 @@ import Foundation
 /// `P {"text":…}` (live partial), `T {"text":…}` (unfinished segment), `L [lines]` (finished segments labeled so far),
 /// `K {"word":…,"seconds":…}` (keyword heard), `S {"index":…,"start":…,"text":…}` (segment committed),
 /// `J {"first":…,"last":…,"text":…}` (segments heard again as one recording), all for `record`,
-/// `M {"event":…,"seconds":…}` (`mode: live`, `mode: standby`, `speech: start`, `speech: end`, only with `standby`; `mic: NAME`, only with `device`),
+/// `M {"event":…,"seconds":…}` (`mode: live`, `mode: standby`, `speech: start`, `speech: end`, `done:`, only with `standby`; `mic: NAME`, only with `device`),
 /// then one `D {result json}` or `E {"text":…}`. For `record`, the client sends an empty line (or closes) to stop, and
 /// with `standby` the lines `live` and `standby SECONDS`.
 public struct JobRequest: Codable, Sendable {

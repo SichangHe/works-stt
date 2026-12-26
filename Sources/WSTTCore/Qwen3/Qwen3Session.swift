@@ -104,14 +104,29 @@ public final class Qwen3Session: @unchecked Sendable {
     private var standingBy: Bool
     private static let standbyAudio = 3 * rate
     private var lastWake = 0
+    private var standbySince = 0
+
+    private let onDone: (@Sendable (Int) -> Void)?
+    /// Held while `onDone` runs, so that its numbers never go back.
+    private let doneLock = NSLock()
+    private var segmentStarts: [Int] = []
+    /// The newest live text heard the take up to `end`; it is whole once the first `segments` segments have their text.
+    private var liveText = (end: 0, segments: 0)
+    /// The audio up to here was also seen by the spotter.
+    private var settled = 0
+    private var done = 0
+    private var reportedDone = -1
+    private var newestWord = 0
 
     public init(
         engine: Task<any Qwen3Engine, Error>, language: String?, keepAudio: Bool, live: Bool = false, recorded: Bool = false, standby: Bool = false,
         onPartial: (@Sendable (String) -> Void)? = nil,
         onTail: (@Sendable (String) -> Void)? = nil,
         onSegment: (@Sendable (SpeechSegment) -> Void)? = nil,
-        onJoined: (@Sendable (JoinedSegments) -> Void)? = nil
+        onJoined: (@Sendable (JoinedSegments) -> Void)? = nil,
+        onDone: (@Sendable (Int) -> Void)? = nil
     ) {
+        self.onDone = onDone
         self.engine = engine
         self.language = language
         self.keepAudio = keepAudio
@@ -223,6 +238,7 @@ public final class Qwen3Session: @unchecked Sendable {
         pending = newest
         pendingStart = total - newest.count
         standingBy = true
+        standbySince = total
         return total
     }
 
@@ -230,11 +246,48 @@ public final class Qwen3Session: @unchecked Sendable {
     /// second before, that was the word, and it needs no second hearing.
     public func wordSpotted(at: Int) {
         lock.lock()
+        newestWord = max(newestWord, at)
         if lastSound < at - Self.rate {
             lastSpotted = min(at, total)
             lastSound = lastSpotted
         }
         lock.unlock()
+    }
+
+    /// The audio appended so far was also given to the spotter: tells `onDone` when a spotted word is behind it or a second
+    /// has passed.
+    public func settle() {
+        lock.lock()
+        settled = total
+        lock.unlock()
+        reportDone(always: false)
+    }
+
+    /// Gives `onDone` the sample before which everything said is in the texts given out so far, or had no words. Called
+    /// after the text it speaks of. A segment dropped for being late counts as done: its words never come.
+    public func reportDone(always: Bool = true) {
+        guard let onDone else { return }
+        doneLock.lock()
+        defer { doneLock.unlock() }
+        lock.lock()
+        done = max(done, computeDone())
+        let now = done
+        let wanted = always || now >= reportedDone + Self.rate || (reportedDone < newestWord && now >= newestWord)
+        if wanted { reportedDone = now }
+        lock.unlock()
+        if wanted { onDone(now) }
+    }
+
+    private func computeDone() -> Int {
+        let ready = tasks.indices.first { !announced.contains($0) } ?? tasks.count
+        let live = ready >= liveText.segments ? liveText.end : 0
+        if ready < tasks.count { return max(live, segmentStarts[ready]) }
+        if draining { return total }
+        // Audio in standby is nobody's text, and a word may still wake the model from 3 s before it.
+        if standingBy { return standbySince }
+        let heard = max(live, pendingStart)
+        let nothingAfter = lastSound <= pendingStart || live >= lastSound + Self.heardPause
+        return nothingAfter ? max(heard, min(measured, settled)) : heard
     }
 
     /// Flushes the tail, waits for every segment, and returns them in order.
@@ -397,6 +450,7 @@ public final class Qwen3Session: @unchecked Sendable {
         pending.removeFirst(cut)
         let start = pendingStart
         pendingStart += cut
+        segmentStarts.append(start)
         if known == nil { partialTask?.cancel() }
         partialTask = nil
         let index = tasks.count
@@ -439,6 +493,7 @@ public final class Qwen3Session: @unchecked Sendable {
         announced.insert(index)
         if sent != nil { sent = (finishedTexts().joined(separator: " "), "", Date()) }
         lock.unlock()
+        reportDone()
     }
 
     private func extendJoined(with audio: [Float], index: Int) {
@@ -497,6 +552,7 @@ public final class Qwen3Session: @unchecked Sendable {
         let number = partialNumber
         let snapshot = pending
         let done = finishedTexts()
+        let reach = (end: pendingStart + snapshot.count, segments: tasks.count)
         heardText = nil
         hearings += 1
         let engine = self.engine
@@ -505,7 +561,7 @@ public final class Qwen3Session: @unchecked Sendable {
         let tailCallback = onTail
         let task = Task<String?, Never>.detached(priority: .utility) { [weak self] in
             var result: String?
-            defer { self?.partialFinished(number, result) }
+            defer { self?.partialFinished(number, result, reach) }
             let deadline = Date().addingTimeInterval(Self.partialInterval)   // a partial that waited longer is stale
             guard !Task.isCancelled, let text = try? await engine.value.transcribe(snapshot, language: language, unlessStaleAt: deadline),
                 !Task.isCancelled
@@ -527,14 +583,16 @@ public final class Qwen3Session: @unchecked Sendable {
         lock.unlock()
     }
 
-    private func partialFinished(_ number: Int, _ text: String?) {
+    private func partialFinished(_ number: Int, _ text: String?, _ reach: (end: Int, segments: Int)) {
         lock.lock()
+        if text != nil, reach.end > liveText.end { liveText = reach }
         if number == partialNumber {   // a cut may have started a newer one
             partialTask = nil
             if heard != nil { heardText = text }
         }
         partialEnded = Date()
         lock.unlock()
+        if text != nil { reportDone() }
     }
 
     /// The newest partial heard all sound before `cut` and a little silence after it.

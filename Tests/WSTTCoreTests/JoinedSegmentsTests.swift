@@ -352,7 +352,7 @@ final class JoinedSegmentsTests: XCTestCase {
             var bytes: [UInt8] = []
             var buffer = [UInt8](repeating: 0, count: 65_536)
             var idle = 0
-            while idle < 10 {
+            while idle < 3 {
                 let count = read(fd, &buffer, buffer.count)
                 if count > 0 { bytes += buffer[0..<count]; idle = 0 } else { idle += 1; usleep(20_000) }
             }
@@ -368,7 +368,7 @@ final class JoinedSegmentsTests: XCTestCase {
         heard += readAll(first)
         pipe.send(second(0.25))
         heard += readAll(first)
-        for _ in 0..<12 { pipe.send([]); usleep(20_000); heard += readAll(first) }
+        for _ in 0..<200 where heard.count < 17 * 16_000 { pipe.send([]); heard += readAll(first) }
         XCTAssertEqual(heard.count, 17 * 16_000)
         XCTAssertEqual(heard.first, 16_383)
         XCTAssertTrue(heard.contains(0))
@@ -382,6 +382,42 @@ final class JoinedSegmentsTests: XCTestCase {
         usleep(100_000)
         XCTAssertEqual(readAll(next).first, 4_095)
         pipe.finish()
+    }
+
+    func testDoneNeverComesBeforeTheText() async throws {
+        let log = Texts()
+        let session = Qwen3Session(
+            engine: Task<any Qwen3Engine, Error> { Counting() }, language: nil, keepAudio: false, live: true, standby: true,
+            onPartial: { if !$0.isEmpty { log.add("text") } }, onSegment: { if !$0.text.isEmpty { log.add("text") } },
+            onDone: { log.add("\($0)") })
+        func hear(_ audio: [Float]) async throws {
+            for start in stride(from: 0, to: audio.count, by: 1_600) {
+                session.append(Array(audio[start..<min(audio.count, start + 1_600)]))
+                session.settle()
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        let word = (0..<16_000).map { 0.1 * sin(Float($0) * 0.1) }
+        try await hear(room(5) + word)
+        XCTAssertEqual(log.all.filter { $0 != "0" }, [], "standby is nobody's text")
+        let said = session.samplesReceived
+        let start = try XCTUnwrap(session.wake(at: said))
+        session.wordSpotted(at: said)
+        session.reportDone()
+        XCTAssertEqual(log.all.last, "\(start)")
+        try await hear(room(4))
+        let live = log.all
+        let first = try XCTUnwrap(live.firstIndex(of: "text"))
+        XCTAssertTrue(live[..<first].allSatisfy { Int($0)! <= start }, "\(live)")
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(live.last { $0 != "text" }.flatMap { Int($0) }), said)
+        try await hear(word)
+        let rest = try XCTUnwrap(session.standBy(after: said))
+        session.reportDone()
+        _ = try await session.finish()
+        session.reportDone()
+        let numbers = log.all.compactMap { Int($0) }
+        XCTAssertEqual(numbers, numbers.sorted())
+        XCTAssertGreaterThanOrEqual(numbers.last ?? 0, rest)
     }
 
     func testSpeechStartsAndEndsOnce() {
