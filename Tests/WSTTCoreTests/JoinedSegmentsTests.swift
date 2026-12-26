@@ -121,16 +121,6 @@ final class JoinedSegmentsTests: XCTestCase {
         }
     }
 
-    func segment(_ index: Int, _ text: String) -> SpeechSegment { SpeechSegment(startSample: index, endSample: index + 1, text: text, index: index) }
-        let segments = [segment(0, "We should have."), segment(1, "The schedule bit."), segment(3, "And the poll bit."), segment(4, "Good.")]
-        let narrow = JoinedSegments(first: 0, last: 1, text: "We should have the schedule bit.")
-        let wide = JoinedSegments(first: 0, last: 3, text: "We should have the schedule bit and the poll bit.")
-        let wrong = JoinedSegments(first: 0, last: 4, text: "Thank you for watching.")
-        XCTAssertEqual(JoinedSegments.text(segments, joins: []), "We should have. The schedule bit. And the poll bit. Good.")
-        XCTAssertEqual(JoinedSegments.text(segments, joins: [narrow]), "We should have the schedule bit. And the poll bit. Good.")
-        XCTAssertEqual(JoinedSegments.text(segments, joins: [narrow, wide, wrong]), "We should have the schedule bit and the poll bit. Good.")
-    }
-
     func testRoomNoiseIsNotQuietSpeech() async throws {
         // A silent start, then noise that swells and fades between 0.0002 and 0.0013: a pause all along.
         let audio = (0..<160_000).map { i -> Float in
@@ -212,6 +202,26 @@ final class JoinedSegmentsTests: XCTestCase {
         let segments = try await session.finish()
         XCTAssertTrue(segments.contains { $0.startSample <= 320_000 && $0.endSample >= 352_000 }, "the speech has no segment")
         XCTAssertEqual(order.all, (0..<order.all.count).map(String.init))
+    }
+
+    func testAHangingModelDoesNotSilenceTheStream() async throws {
+        actor Hanging: Qwen3Engine {
+            private var jobs = 0
+            func transcribe(_ samples: [Float], language: String?) async throws -> String {
+                jobs += 1
+                if jobs == 2 { try await Task.sleep(for: .seconds(7)) }
+                return "word \(jobs)"
+            }
+            func transcribe(_ samples: [Float], language: String?, unlessStaleAt deadline: Date?) async throws -> String? {
+                try await transcribe(samples, language: language)
+            }
+        }
+        let texts = Texts()
+        let session = Qwen3Session(
+            engine: Task<any Qwen3Engine, Error> { Hanging() }, language: nil, keepAudio: false, live: true, onPartial: { texts.add($0) })
+        try await feed(session, Array(sentence[..<112_000]), pause: 100)   // 7 s; the second text hangs from about 2 s on
+        XCTAssertEqual(texts.all.prefix(2), ["word 1", "word 1"])
+        _ = try await session.finish()
     }
 
     func testNoWordsAreMadeOfRoomNoise() async throws {

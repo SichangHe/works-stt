@@ -38,6 +38,8 @@ public final class Qwen3Session: @unchecked Sendable {
     static let liveLagBudget: TimeInterval = 4
     /// Silence at the end of a partial that shows its last word was over.
     private static let heardPause = rate / 5
+    /// A client that hears nothing for 10 s takes the stream for dead; one model run can hang that long.
+    private static let longestSilence: TimeInterval = 5
     /// 0.1 s frames after which the quietest tenth tells the noise of the room.
     private static let framesToKnowRoom = 20
     /// Kept of a silent piece: a word may begin softly in it, or be spotted a little later.
@@ -71,6 +73,8 @@ public final class Qwen3Session: @unchecked Sendable {
     private var heardText: String?
     /// When known text was last sent again.
     private var lastRepeat = Date.distantPast
+    /// What the client was told last, and when.
+    private var sent: (text: String, tail: String, at: Date)?
     /// Partials decoded for the unfinished segment.
     private var hearings = 0
     /// Loudness of the 0.1 s frames of the last 10 s.
@@ -148,11 +152,13 @@ public final class Qwen3Session: @unchecked Sendable {
                 startPartial()
             }
         }
-        let done = known == nil ? [] : finishedTexts()
+        var output = known.map { (text: (finishedTexts() + [$0]).filter { !$0.isEmpty }.joined(separator: " "), tail: $0) }
+        if output == nil, let sent, Date().timeIntervalSince(sent.at) >= Self.longestSilence { output = (sent.text, sent.tail) }
+        if let output { sent = (output.text, output.tail, Date()) }
         lock.unlock()
-        if let known {
-            onPartial?((done + [known]).filter { !$0.isEmpty }.joined(separator: " "))
-            onTail?(known)
+        if let output {
+            onPartial?(output.text)
+            onTail?(output.tail)
         }
     }
 
@@ -366,6 +372,7 @@ public final class Qwen3Session: @unchecked Sendable {
     private func recordAnnounced(_ index: Int) {
         lock.lock()
         announced.insert(index)
+        if sent != nil { sent = (finishedTexts().joined(separator: " "), "", Date()) }
         lock.unlock()
     }
 
@@ -438,13 +445,21 @@ public final class Qwen3Session: @unchecked Sendable {
             guard !Task.isCancelled, let text = try? await engine.value.transcribe(snapshot, language: language, unlessStaleAt: deadline),
                 !Task.isCancelled
             else { return nil }
-            callback?((done + [text]).joined(separator: " "))
+            let all = (done + [text]).joined(separator: " ")
+            self?.recordSent(all, tail: text)
+            callback?(all)
             tailCallback?(text)
             result = text
             return text
         }
         partialTask = task
         heard = (snapshot.count, task)
+    }
+
+    private func recordSent(_ text: String, tail: String) {
+        lock.lock()
+        sent = (text, tail, Date())
+        lock.unlock()
     }
 
     private func partialFinished(_ number: Int, _ text: String?) {
