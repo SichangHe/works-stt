@@ -80,6 +80,13 @@ struct WSTTMain {
             request.input = options.inputPath.map { absolute($0) }
             request.speed = options.inputSpeed
             request.join = options.join ? true : nil
+            request.standby = options.standby
+            var commands: AsyncStream<String>?
+            if options.standby != nil {
+                let (stream, continuation) = AsyncStream<String>.makeStream()
+                commands = stream
+                Thread.detachNewThread { while let line = readLine() { continuation.yield(line.trimmingCharacters(in: .whitespaces)) } }
+            }
             let interrupt = InterruptWaiter()
             FileHandle.standardError.write(
                 Data((options.inputPath == nil ? "recording; press Control-C to finish\n" : "streaming input\n").utf8))
@@ -100,7 +107,11 @@ struct WSTTMain {
                 onJoined: { first, last, text in
                     let line = text.replacingOccurrences(of: "\n", with: " ")
                     FileHandle.standardError.write(Data("\njoin: \(first) \(last) \(line)\n".utf8))
-                })
+                },
+                onMode: { event, seconds in
+                    FileHandle.standardError.write(Data("\n\(event) \(String(format: "%.3f", seconds))\n".utf8))
+                },
+                commands: commands)
             FileHandle.standardError.write(
                 Data(
                     String(

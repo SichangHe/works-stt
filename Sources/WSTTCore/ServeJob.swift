@@ -5,7 +5,9 @@ import Foundation
 /// `P {"text":…}` (live partial), `T {"text":…}` (unfinished segment), `L [lines]` (finished segments labeled so far),
 /// `K {"word":…,"seconds":…}` (keyword heard), `S {"index":…,"start":…,"text":…}` (segment committed),
 /// `J {"first":…,"last":…,"text":…}` (segments heard again as one recording), all for `record`,
-/// then one `D {result json}` or `E {"text":…}`. For `record`, the client sends one byte (or closes) to stop.
+/// `M {"event":…,"seconds":…}` (`mode: live`, `mode: standby`, `speech: start`, `speech: end`, only with `standby`),
+/// then one `D {result json}` or `E {"text":…}`. For `record`, the client sends an empty line (or closes) to stop, and
+/// with `standby` the lines `live` and `standby SECONDS`.
 public struct JobRequest: Codable, Sendable {
     public enum Kind: String, Codable, Sendable { case transcribe, record }
     public var kind: Kind
@@ -20,6 +22,8 @@ public struct JobRequest: Codable, Sendable {
     public var keywords: KeywordSettings?
     /// `record`: send `J` messages; `nil` is off (also what an older client sends).
     public var join: Bool?
+    /// `record`: the spotted words that wake the model; it rests until then. `nil`: no standby (also what an older client sends).
+    public var standby: [String]?
     /// `transcribe`: let every other job go first; `nil` is off.
     public var background: Bool?
 
@@ -55,6 +59,11 @@ struct SegmentEvent: Codable {
     let index: Int
     let start: Double
     let text: String
+}
+
+struct ModeEvent: Codable {
+    let event: String
+    let seconds: Double
 }
 
 struct JoinedEvent: Codable {
@@ -104,7 +113,9 @@ public enum JobClient {
         onPieces: (@Sendable ([TranscriptLine]) -> Void)? = nil,
         onKeyword: (@Sendable (KeywordHit) -> Void)? = nil,
         onSegment: (@Sendable (Int, Double, String) -> Void)? = nil,
-        onJoined: (@Sendable (Int, Int, String) -> Void)? = nil
+        onJoined: (@Sendable (Int, Int, String) -> Void)? = nil,
+        onMode: (@Sendable (String, Double) -> Void)? = nil,
+        commands: AsyncStream<String>? = nil
     ) async throws -> JobResult {
         var fd = ControlSocket.connectClient()
         if fd == nil {
@@ -123,6 +134,15 @@ public enum JobClient {
             }
         }
         defer { stopper?.cancel() }
+        let sender = commands.map { commands in
+            Task {
+                for await command in commands where StandbyCommand(command) != nil {
+                    let bytes = Array((command + "\n").utf8)
+                    _ = bytes.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
+                }
+            }
+        }
+        defer { sender?.cancel() }
         var pending: [UInt8] = []
         var buffer = [UInt8](repeating: 0, count: 65_536)
         while true {
@@ -142,6 +162,8 @@ public enum JobClient {
                     if let segment = try? JSONDecoder().decode(SegmentEvent.self, from: body) { onSegment?(segment.index, segment.start, segment.text) }
                 case UInt8(ascii: "J"):
                     if let joined = try? JSONDecoder().decode(JoinedEvent.self, from: body) { onJoined?(joined.first, joined.last, joined.text) }
+                case UInt8(ascii: "M"):
+                    if let mode = try? JSONDecoder().decode(ModeEvent.self, from: body) { onMode?(mode.event, mode.seconds) }
                 case UInt8(ascii: "T"): onTail?((try? JSONDecoder().decode(JobText.self, from: body))?.text ?? "")
                 case UInt8(ascii: "L"):
                     if let pieces = try? JSONDecoder().decode([TranscriptLine].self, from: body) { onPieces?(pieces) }
@@ -151,6 +173,23 @@ public enum JobClient {
                 default: continue
                 }
             }
+        }
+    }
+}
+
+/// What a client of a `record` job with standby may ask for, one line each.
+enum StandbyCommand: Equatable {
+    case live
+    case standby(seconds: Double)
+
+    init?(_ line: String) {
+        let parts = line.split(separator: " ")
+        if parts == ["live"] {
+            self = .live
+        } else if parts.count == 2, parts[0] == "standby", let seconds = Double(parts[1]), seconds >= 0, seconds < 1e9 {
+            self = .standby(seconds: seconds)
+        } else {
+            return nil
         }
     }
 }

@@ -30,6 +30,8 @@ public final class DictationTake: @unchecked Sendable {
     private let consumer: Task<Void, Error>
     private let diarization: BackgroundStreamWorker<[Float], [SpeakerSpan]>?
     private let language: String?
+    private let canStandBy: Bool
+    private let onMode: (@Sendable (String, Double) -> Void)?
 
     /// `dropsLateSpeech`: for the endless hands-free stream, where hearing the newest command matters more than
     /// a complete transcript. A hotkey take keeps every word, however late.
@@ -45,7 +47,9 @@ public final class DictationTake: @unchecked Sendable {
         keywords: KeywordDetector? = nil,
         onKeyword: (@Sendable (KeywordHit) -> Void)? = nil,
         onCommit: (@Sendable (SpeechSegment) -> Void)? = nil,
-        onJoined: (@Sendable (JoinedSegments) -> Void)? = nil
+        onJoined: (@Sendable (JoinedSegments) -> Void)? = nil,
+        standby: [String]? = nil,
+        onMode: (@Sendable (String, Double) -> Void)? = nil
     ) throws {
         self.engine = engine
         self.language = language
@@ -57,7 +61,8 @@ public final class DictationTake: @unchecked Sendable {
             onSegment = { segment in labelled?(segment); commit(segment) }
         }
         session = Qwen3Session(
-            engine: engine, language: language, keepAudio: diarizer != nil, live: dropsLateSpeech, onPartial: onPartial,
+            engine: engine, language: language, keepAudio: diarizer != nil, live: dropsLateSpeech,
+            standby: standby != nil && keywords != nil, onPartial: onPartial,
             onTail: onTail, onSegment: onSegment, onJoined: onJoined)
         var micSamples: AsyncThrowingStream<[Float], Error>?
         var fileBuffers: AsyncThrowingStream<AVAudioPCMBuffer, Error>?
@@ -83,16 +88,33 @@ public final class DictationTake: @unchecked Sendable {
             }
         }
         diarization = worker
+        canStandBy = standby != nil && keywords != nil   // without a spotter nothing could wake the model
+        self.onMode = onMode
+        if standby != nil { onMode?(canStandBy ? "mode: standby" : "mode: live", 0) }
+        let watchesSpeech = canStandBy
         let session = self.session
         consumer = Task { [micSamples, fileBuffers] in
             var chunker = DiarizationChunker()
+            var stretch = SpeechStretch()
+            var liveSamples = 0
             func take(_ samples: [Float]) {
                 session.append(samples)
                 if let keywords, let onKeyword {
                     for hit in keywords.feed(samples) {
-                        session.wordSpotted(at: Int(hit.seconds * 16_000))
+                        let at = Int(hit.seconds * 16_000)
+                        let start = standby?.contains(hit.word) == true ? session.wake(at: at) : nil
+                        session.wordSpotted(at: at)
                         onKeyword(hit)
+                        if let start { onMode?("mode: live", Double(start) / 16_000) }
                     }
+                }
+                if watchesSpeech {   // a client that forgot `standby` would let the model run on unseen
+                    let before = liveSamples / (300 * 16_000)
+                    liveSamples = session.isStandingBy ? 0 : liveSamples + samples.count
+                    if liveSamples / (300 * 16_000) > before { DictationService.log("live for \(liveSamples / 16_000 / 60) min, not asked to stand by") }
+                }
+                if watchesSpeech, let started = stretch.feed(samples), session.isStandingBy {
+                    onMode?(started ? "speech: start" : "speech: end", Double(session.samplesReceived) / 16_000)
                 }
                 if let worker {
                     for chunk in chunker.append(samples) { _ = worker.send(chunk) }
@@ -110,6 +132,22 @@ public final class DictationTake: @unchecked Sendable {
                 for try await buffer in fileBuffers { take(try converter.resampleBuffer(buffer)) }
             }
             if let worker, let tail = chunker.finish() { _ = worker.send(tail) }
+        }
+    }
+
+    /// A mode was opened by hand, or none is open any more.
+    func set(_ command: StandbyCommand) {
+        guard canStandBy else {
+            onMode?("mode: live", Double(session.samplesReceived) / 16_000)
+            return
+        }
+        switch command {
+        case .live:
+            let start = session.wake(at: nil)
+            onMode?("mode: live", Double(start ?? session.samplesReceived) / 16_000)
+        case .standby(let seconds):
+            let from = session.standBy(after: Int(seconds * 16_000))
+            onMode?(session.isStandingBy ? "mode: standby" : "mode: live", Double(from ?? session.samplesReceived) / 16_000)
         }
     }
 

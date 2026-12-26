@@ -201,13 +201,24 @@ public actor DictationService {
                 keywords: keywordDetector(request.keywords),
                 onKeyword: { connection.send("K", $0) },
                 onCommit: { connection.send("S", SegmentEvent(index: $0.index, start: $0.startSeconds, text: $0.text)) },
-                onJoined: onJoined)
-            // Stop when the client sends a byte or disconnects, or when the input ends by itself: a file, or a lost
+                onJoined: onJoined, standby: request.standby,
+                onMode: { connection.send("M", ModeEvent(event: $0, seconds: $1)) })
+            // Stop when the client sends an empty line or disconnects, or when the input ends by itself: a file, or a lost
             // microphone, where a take left open would seem to listen but hear nothing.
             let (signal, trigger) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
             Thread.detachNewThread {
+                var line: [UInt8] = []
                 var byte: UInt8 = 0
-                _ = read(connection.fd, &byte, 1)
+                while read(connection.fd, &byte, 1) == 1 {
+                    if byte != 10 {
+                        line.append(byte)
+                        if line.count > 100 { break }
+                        continue
+                    }
+                    guard let command = StandbyCommand(String(decoding: line, as: UTF8.self)) else { break }
+                    take.set(command)
+                    line = []
+                }
                 trigger.yield()
             }
             let inputEnd = Task {

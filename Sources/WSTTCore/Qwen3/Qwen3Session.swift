@@ -100,9 +100,13 @@ public final class Qwen3Session: @unchecked Sendable {
     /// Segments whose text was given to `onSegment`.
     private var announced: Set<Int> = []
     private var draining = false
+    /// The model rests, only the last `standbyAudio` are kept: `wake` hears a spotted word and what follows it.
+    private var standingBy: Bool
+    private static let standbyAudio = 3 * rate
+    private var lastWake = 0
 
     public init(
-        engine: Task<any Qwen3Engine, Error>, language: String?, keepAudio: Bool, live: Bool = false, recorded: Bool = false,
+        engine: Task<any Qwen3Engine, Error>, language: String?, keepAudio: Bool, live: Bool = false, recorded: Bool = false, standby: Bool = false,
         onPartial: (@Sendable (String) -> Void)? = nil,
         onTail: (@Sendable (String) -> Void)? = nil,
         onSegment: (@Sendable (SpeechSegment) -> Void)? = nil,
@@ -120,6 +124,14 @@ public final class Qwen3Session: @unchecked Sendable {
         self.onTail = onTail
         self.onSegment = onSegment
         self.onJoined = onJoined
+        standingBy = standby
+        if standby { sent = ("", "", Date()) }
+    }
+
+    public var isStandingBy: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return standingBy
     }
 
     public var samplesReceived: Int {
@@ -135,10 +147,18 @@ public final class Qwen3Session: @unchecked Sendable {
         total += samples.count
         if keepAudio { all.append(contentsOf: samples) }
         updateNoiseFloor(samples)
-        while let cut = nextCut() { commit(upTo: cut) }
-        startJoin()
+        if standingBy {
+            let extra = pending.count - Self.standbyAudio
+            if extra > 0 {
+                pending.removeFirst(extra)
+                pendingStart += extra
+            }
+        } else {
+            while let cut = nextCut() { commit(upTo: cut) }
+            startJoin()
+        }
         var known: String?
-        if (onPartial != nil || onTail != nil) && partialTask == nil {
+        if !standingBy, (onPartial != nil || onTail != nil) && partialTask == nil {
             // A cut is near: the partial that hears all of the speech starts with the pause, and no other one delays it.
             let cutIsNear = pending.count >= pauseMinimum - Self.rate / 2 && isQuiet(from: pending.count - Self.rate / 10)
             if !hasSound || (heardText != nil && heardAll(upTo: pending.count)) {
@@ -161,6 +181,49 @@ public final class Qwen3Session: @unchecked Sendable {
             onPartial?(output.text)
             onTail?(output.tail)
         }
+    }
+
+    /// Ends the standby, for a word spotted at `at` or, with nil, for a mode opened by hand. Returns the sample from
+    /// which the audio is transcribed: the quietest 0.1 s of 1.5 to 3 s before the word, so that it starts in no word.
+    /// Nil when there was no standby.
+    public func wake(at word: Int?) -> Int? {
+        lock.lock()
+        defer { lock.unlock() }
+        if let word { lastWake = max(lastWake, word) }
+        guard standingBy else { return nil }
+        standingBy = false
+        let frame = Self.rate / 10
+        let end = (word ?? total) - pendingStart
+        let latest = word == nil ? end : end - Self.rate * 3 / 2
+        let earliest = max(0, word == nil ? end - Self.rate : end - Self.standbyAudio)
+        var best = Float.infinity
+        var cut = min(earliest, pending.count)
+        for start in stride(from: earliest, through: latest - frame, by: frame) where start + frame <= pending.count {
+            let value = Self.rms(pending[start..<(start + frame)])
+            if value < best { (best, cut) = (value, start + frame / 2) }
+        }
+        pending.removeFirst(cut)
+        pendingStart += cut
+        lastPartial = .distantPast
+        newSpeech = 0
+        return pendingStart
+    }
+
+    /// Lets the model rest. Audio that has no segment yet becomes one; the newest is also kept for `wake`, as a word may
+    /// be half said. Nil, and nothing changes, when a word woke the session after `sample`, the newest the client knew.
+    public func standBy(after sample: Int) -> Int? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !standingBy, !draining, sample + Self.rate / 20 >= lastWake else { return nil }
+        let newest = Array(pending.suffix(Self.standbyAudio))
+        if pending.count >= Self.rate / 4, hasSound { commit(upTo: pending.count) }
+        partialTask?.cancel()
+        partialTask = nil
+        (heard, heardText, hearings, waitingJoin, joined) = (nil, nil, 0, nil, nil)
+        pending = newest
+        pendingStart = total - newest.count
+        standingBy = true
+        return total
     }
 
     /// The spotter noticed a word by `at`: it is transcribed also when it was as quiet as the room. With a sound in the
@@ -189,6 +252,7 @@ public final class Qwen3Session: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         draining = true
+        if standingBy { pending = [] }
         if pending.count >= Self.rate / 4 { commit(upTo: pending.count, final: true) }
         partialTask?.cancel()
         partialTask = nil

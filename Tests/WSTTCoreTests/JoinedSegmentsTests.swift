@@ -258,6 +258,77 @@ final class JoinedSegmentsTests: XCTestCase {
         _ = try await session.finish()
     }
 
+    func testTheModelRestsInStandbyAndHearsTheWakingWord() async throws {
+        let counting = Counting()
+        let segments = Texts()
+        let texts = Texts()
+        let session = Qwen3Session(
+            engine: Task<any Qwen3Engine, Error> { counting }, language: nil, keepAudio: false, live: true, standby: true,
+            onPartial: { texts.add($0) }, onSegment: { segments.add("\($0.startSample)-\($0.endSample)") })
+        try await feed(session, Array((sentence + sentence + sentence)[...]), pause: 1)   // 27 s of speech and pauses
+        var runs = await counting.lengths.count
+        XCTAssertEqual(runs, 0)
+        XCTAssertEqual(segments.all, [])
+        // 1 s of silence, then a word of 1 s that is spotted at its end
+        try await feed(session, room(1), pause: 1)
+        try await feed(session, Array(sentence[..<16_000]), pause: 1)
+        let word = session.samplesReceived
+        let start = try XCTUnwrap(session.wake(at: word))
+        XCTAssertTrue((word - 48_000...word - 16_000).contains(start), "from \(start), word at \(word)")
+        XCTAssertFalse(session.isStandingBy)
+        XCTAssertNil(session.wake(at: word), "awake already")
+        try await feed(session, Array(sentence[..<48_000]), pause: 30)
+        runs = await counting.lengths.count
+        XCTAssertGreaterThan(runs, 0)
+        XCTAssertNil(session.standBy(after: word - 16_000), "the client did not know of the word yet")
+        let end = session.samplesReceived
+        XCTAssertEqual(session.standBy(after: word), end)
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(segments.all, ["\(start)-\(end)"], "what was said last is not lost")
+        runs = await counting.lengths.count
+        try await feed(session, sentence, pause: 1)
+        let after = await counting.lengths.count
+        XCTAssertEqual(after, runs)
+        let result = try await session.finish()
+        XCTAssertEqual(result.count, 1)
+        let final = await counting.lengths.count
+        XCTAssertEqual(final, runs, "the end of a take in standby")
+    }
+
+    func testAModeOpenedByHandStartsASecondEarlier() async throws {
+        let session = Qwen3Session(
+            engine: Task<any Qwen3Engine, Error> { Counting() }, language: nil, keepAudio: false, live: true, standby: true)
+        XCTAssertEqual(session.wake(at: nil), 0, "before any audio")
+        XCTAssertNotNil(session.standBy(after: 0))
+        try await feed(session, room(5), pause: 0)
+        let start = try XCTUnwrap(session.wake(at: nil))
+        XCTAssertTrue((64_000...80_000).contains(start), "from \(start)")
+        _ = try await session.finish()
+    }
+
+    func testStandbyCommandsAndOption() throws {
+        XCTAssertEqual(StandbyCommand("live"), .live)
+        XCTAssertEqual(StandbyCommand("standby 12.480"), .standby(seconds: 12.48))
+        for wrong in ["", "standby", "standby -1", "standby nan", "live 3", "stop"] { XCTAssertNil(StandbyCommand(wrong), wrong) }
+        guard case .record(let on) = try CLIParser.parse(["record", "--standby", "ATTENTION,TORNADO"]), case .record(let off) = try CLIParser.parse(["record"]) else {
+            return XCTFail("record expected")
+        }
+        XCTAssertEqual(on.standby, ["ATTENTION", "TORNADO"])
+        XCTAssertNil(off.standby)
+        XCTAssertThrowsError(try CLIParser.parse(["record", "--standby", "ATTENTION", "--no-kws"]))
+        XCTAssertTrue(usage.contains("--standby"))
+    }
+
+    func testSpeechStartsAndEndsOnce() {
+        var stretch = SpeechStretch()
+        let quiet = [Float](repeating: 0, count: 1_600)
+        let loud = (0..<1_600).map { 0.1 * sin(Float($0) * 0.1) }
+        let seen = ([quiet, quiet] + [loud, loud, quiet, loud] + [[Float]](repeating: quiet, count: 8)).map { stretch.feed($0) }
+        XCTAssertEqual(seen.compactMap { $0 }, [true, false])
+        XCTAssertEqual(seen.firstIndex(of: true), 2)
+        XCTAssertEqual(seen.firstIndex(of: false), 10)
+    }
+
     func testNoWordsAreMadeOfRoomNoise() async throws {
         for (live, gain): (Bool, Float) in [(true, 1), (true, 4), (false, 1)] {   // the engine answers any audio with words
             let session = Qwen3Session(

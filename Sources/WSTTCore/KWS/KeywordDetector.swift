@@ -70,7 +70,7 @@ struct SpeechOnset {
     static let noiseMargin: Float = 2.5
     static let minMs = 60.0
     private var noise: Float = 0
-    private var speakingMs = 0.0
+    private(set) var speakingMs = 0.0
     private var fired = false
 
     /// Whether `samples` (16 kHz, raw level) are the chunk in which speech has lasted `minMs`; true once per stretch of speech.
@@ -88,6 +88,28 @@ struct SpeechOnset {
         guard speakingMs >= Self.minMs, !fired else { return false }
         fired = true
         return true
+    }
+}
+
+/// Where sound as loud as speech starts and ends (after 0.5 s without it). Loudness only: a cough counts too.
+struct SpeechStretch {
+    private var onset = SpeechOnset()
+    private var quietMs = 0.0
+    private var open = false
+
+    /// True where a stretch starts, false where it ends, else nil.
+    mutating func feed(_ samples: [Float]) -> Bool? {
+        let started = onset.detect(samples)
+        quietMs = onset.speakingMs > 0 ? 0 : quietMs + Double(samples.count) / 16
+        if started, !open {
+            open = true
+            return true
+        }
+        if open, quietMs >= 500 {
+            open = false
+            return false
+        }
+        return nil
     }
 }
 
