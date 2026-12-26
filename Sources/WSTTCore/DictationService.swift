@@ -131,6 +131,23 @@ public actor DictationService {
         }
     }
 
+    /// The speech detector for one take in standby, or `nil` until its model is there: then loudness decides.
+    private func speechDetector() -> SpeechDetector? {
+        guard let path = SpeechAssets.cached() else {
+            Self.log("speech detector not installed; downloading it for the next take, loudness decides in this one")
+            Task.detached {
+                do { try await SpeechAssets.ensure() } catch { Self.log("speech detector download failed: \(error.localizedDescription)") }
+            }
+            return nil
+        }
+        do {
+            return try SpeechDetector(modelPath: path)
+        } catch {
+            Self.log("loudness decides what is speech in this take: \(error.localizedDescription)")
+            return nil
+        }
+    }
+
     private func jobStarted() { jobs += 1; lastActivity = Date() }
     private func jobEnded() { jobs -= 1; lastActivity = Date() }
 
@@ -201,7 +218,7 @@ public actor DictationService {
                 keywords: keywordDetector(request.keywords),
                 onKeyword: { connection.send("K", $0) },
                 onCommit: { connection.send("S", SegmentEvent(index: $0.index, start: $0.startSeconds, text: $0.text)) },
-                onJoined: onJoined, standby: request.standby,
+                onJoined: onJoined, standby: request.standby, speech: request.standby == nil ? nil : speechDetector(),
                 onMode: { connection.send("M", ModeEvent(event: $0, seconds: $1)) })
             // Stop when the client sends an empty line or disconnects, or when the input ends by itself: a file, or a lost
             // microphone, where a take left open would seem to listen but hear nothing.

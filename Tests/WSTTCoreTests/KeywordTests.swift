@@ -111,6 +111,31 @@ final class KeywordDetectorTests: XCTestCase {
         XCTAssertEqual(second[0].seconds, 11.1, accuracy: 1.0)
     }
 
+    func testTheSpeechDetectorHearsSpeechAndNotLoudNoise() async throws {
+        let path = try await SpeechAssets.ensure()
+        func events(_ samples: [Float]) throws -> [(Bool, Double)] {
+            let detector = try SpeechDetector(modelPath: path)
+            var seen: [(Bool, Double)] = []
+            for start in stride(from: 0, to: samples.count, by: 1_365) {
+                let end = min(samples.count, start + 1_365)
+                if let event = detector.feed(Array(samples[start..<end])) { seen.append((event, Double(end) / 16_000)) }
+            }
+            return seen
+        }
+        let speech = try AudioConverter().resampleAudioFile(URL(fileURLWithPath: "tests/data/librispeech-dev-clean-240s.wav"))
+        let quiet = [Float](repeating: 0, count: 16_000)
+        let heard = try events(quiet + speech.prefix(80_000).map { $0 * 0.1 } + quiet + quiet)
+        XCTAssertEqual(heard.first?.0, true)
+        XCTAssertEqual(heard.first?.1 ?? 0, 1.8, accuracy: 0.8)
+        XCTAssertEqual(heard.last?.0, false)
+        XCTAssertEqual(heard.last?.1 ?? 0, 6.7, accuracy: 0.8)
+        var random = SystemRandomNumberGenerator()
+        let noise = (0..<80_000).map { _ in Float.random(in: -0.1...0.1, using: &random) }
+        XCTAssertTrue(try events(quiet + noise + quiet).isEmpty)
+        var loudness = SpeechStretch()
+        XCTAssertEqual(loudness.feed(Array(noise.prefix(1_600))), true)   // loudness cannot tell them apart
+    }
+
     func testCostsAFewPercentOfOneCoreOnContinuousSpeech() async throws {
         let model = try await KeywordAssets.ensure()
         let detector = try KeywordDetector(model: model, settings: KeywordSettings(keywords: KeywordSettings.builtInKeywords, threshold: 0.25))

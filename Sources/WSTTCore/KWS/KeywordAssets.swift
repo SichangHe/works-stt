@@ -8,8 +8,8 @@ public enum KeywordAssetError: Error, LocalizedError {
 
     public var errorDescription: String? {
         switch self {
-        case .download(let code): "could not download the keyword model (HTTP \(code))"
-        case .checksum: "checksum mismatch for the keyword model download"
+        case .download(let code): "could not download the model (HTTP \(code))"
+        case .checksum: "checksum mismatch for the model download"
         case .extract(let status): "could not unpack the keyword model (tar exit \(status))"
         }
     }

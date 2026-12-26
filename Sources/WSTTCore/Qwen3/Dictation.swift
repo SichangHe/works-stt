@@ -49,6 +49,7 @@ public final class DictationTake: @unchecked Sendable {
         onCommit: (@Sendable (SpeechSegment) -> Void)? = nil,
         onJoined: (@Sendable (JoinedSegments) -> Void)? = nil,
         standby: [String]? = nil,
+        speech: SpeechDetector? = nil,
         onMode: (@Sendable (String, Double) -> Void)? = nil
     ) throws {
         self.engine = engine
@@ -93,9 +94,9 @@ public final class DictationTake: @unchecked Sendable {
         if standby != nil { onMode?(canStandBy ? "mode: standby" : "mode: live", 0) }
         let watchesSpeech = canStandBy
         let session = self.session
-        consumer = Task { [micSamples, fileBuffers] in
+        consumer = Task { [micSamples, fileBuffers, speech] in
             var chunker = DiarizationChunker()
-            var stretch = SpeechStretch()
+            var stretch = SpeechStretch()   // until the detector's model is downloaded
             var liveSamples = 0
             func take(_ samples: [Float]) {
                 session.append(samples)
@@ -113,7 +114,7 @@ public final class DictationTake: @unchecked Sendable {
                     liveSamples = session.isStandingBy ? 0 : liveSamples + samples.count
                     if liveSamples / (300 * 16_000) > before { DictationService.log("live for \(liveSamples / 16_000 / 60) min, not asked to stand by") }
                 }
-                if watchesSpeech, let started = stretch.feed(samples), session.isStandingBy {
+                if watchesSpeech, let started = speech == nil ? stretch.feed(samples) : speech?.feed(samples), session.isStandingBy {
                     onMode?(started ? "speech: start" : "speech: end", Double(session.samplesReceived) / 16_000)
                 }
                 if let worker {

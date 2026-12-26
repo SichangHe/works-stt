@@ -31,6 +31,7 @@ struct WSTTMain {
                 print("model qwen3-asr-\(variant.rawValue): \(Qwen3Assets.isComplete(variant) ? "installed" : "not installed (run `wstt setup`)")")
             }
             print("keyword model: \(KeywordAssets.isInstalled ? "installed" : "not installed (run `wstt setup`)")")
+            print("speech detector: \(SpeechAssets.isInstalled ? "installed" : "not installed (run `wstt setup`)")")
             print("control socket: \(ControlSocket.path)")
             print("default policy: \(ComputePolicy.ane.explanation)")
             print("configuration claim: ANE eligible, not observed")
@@ -42,6 +43,7 @@ struct WSTTMain {
             let loaded = try await engine.value
             _ = try await diarizer.value
             _ = try await KeywordAssets.ensure()
+            try await SpeechAssets.ensure()
             let load = Date().timeIntervalSince(started)
             let warm = Date()
             _ = try await loaded.transcribe([Float](repeating: 0, count: 16_000))
