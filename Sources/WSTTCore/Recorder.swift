@@ -127,7 +127,7 @@ public final class MicrophoneCapture: @unchecked Sendable {
     private func settingsChanged(_ id: ObjectIdentifier) {
         // Starting voice processing posts this notice as well; then the engine runs on, with the same format.
         guard !stopped, let engine, ObjectIdentifier(engine) == id,
-            !engine.isRunning || engine.inputNode.outputFormat(forBus: 0) != openedFormat
+            !engine.isRunning || (useVoiceProcessing ? engine.inputNode.outputFormat(forBus: 0) : engine.inputNode.inputFormat(forBus: 0)) != openedFormat
         else { return }
         reopen("the audio device's settings changed")
     }
@@ -201,12 +201,13 @@ public final class MicrophoneCapture: @unchecked Sendable {
         }
         let vpTime = ms(tVP)
         if target != InputDevice.systemDefault() { try input.auAudioUnit.setDeviceID(target) }
-        let format = input.outputFormat(forBus: 0)
+        // A node given another device still tells the default device's channels in `outputFormat`.
+        let format = useVoiceProcessing ? input.outputFormat(forBus: 0) : input.inputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else {
             throw RecorderError.noInput("the input device reports no usable audio format")
         }
         // The tap raises an Objective-C exception, which ends the process, when a device changed its rate just now.
-        guard useVoiceProcessing || input.inputFormat(forBus: 0).sampleRate == format.sampleRate else {
+        guard useVoiceProcessing || input.outputFormat(forBus: 0).sampleRate == format.sampleRate else {
             throw RecorderError.noInput("the input device is changing its format")
         }
         input.installTap(onBus: 0, bufferSize: 4096, format: format) { [weak self] buffer, _ in

@@ -62,7 +62,7 @@ final class MicrophoneHub: @unchecked Sendable {
     private func report(_ name: String) {
         lock.lock()
         defer { lock.unlock() }
-        guard capture != nil else { return }
+        guard capture != nil, name != device else { return }   // opened again, but the same microphone
         device = name
         for listener in listeners.values { listener(name) }
     }
