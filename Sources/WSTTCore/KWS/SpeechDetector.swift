@@ -5,7 +5,7 @@ import Foundation
 /// Tells speech from other sound with Silero VAD v6 (MIT, 2.3 MB), run by sherpa-onnx on the CPU: about 1% of a core.
 /// Measured on 2,000 five-second noises (ESC-50) it starts on 11%, never on keys, clicks or knocks, where loudness starts on 97%;
 /// it hears at least 98% of 0.4 s bits of speech down to 0.003 RMS. One thread calls `feed`.
-final class SpeechDetector: @unchecked Sendable {
+public final class SpeechDetector: @unchecked Sendable {
     private let handle: OpaquePointer
     private var speaking = false
 
