@@ -4,7 +4,7 @@ import Foundation
 /// Hands a take's sound (16 kHz mono, 16-bit little endian) to whoever reads a named pipe. It never blocks the take and
 /// never ends it: without a reader the sound is dropped, and a new reader starts with the newest sound. A reader that falls
 /// more than 10 s behind gets silence of the same length for what it missed, so its clock stays right.
-final class AudioPipe: @unchecked Sendable {
+public final class AudioPipe: @unchecked Sendable {
     private static let maxBacklog = 10 * 32_000
     private let path: String
     private let queue = DispatchQueue(label: "wstt.audio-pipe")
