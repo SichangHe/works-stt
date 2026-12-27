@@ -24,8 +24,16 @@ public final class MicrophoneCapture: @unchecked Sendable {
     private let reports = DispatchQueue(label: "wstt.microphone.reports")
     // Released when closed: macOS keeps the microphone indicator on while an engine that used the input node exists.
     private var engine: AVAudioEngine?
+    /// Engines closed around a device change. macOS then sends the engine's voice processing a late message, which ends the
+    /// process if the engine is gone or just being freed (crash in `IOUnitPropertyListener`, macOS 26). So they are freed
+    /// after the take, when no device changed for 10 s; during it only when many have piled up, which slows macOS down.
+    private var retired: [AVAudioEngine] = []
+    private var lastChange = -Double.infinity
+    private static let calmSeconds = 10.0
     private var opened: AudioDeviceID?
     private var openedFormat: AVAudioFormat?
+    /// How often the present engine was started again.
+    private var restarts = 0
     private var observer: NSObjectProtocol?
     private var timer: DispatchSourceTimer?
     private var stopped = false
@@ -36,7 +44,7 @@ public final class MicrophoneCapture: @unchecked Sendable {
     private var nextTry = 0.0
     private var gapFrom: Double?
 
-    private struct Heard { var echoCancelled = false; var last = 0.0; var sound = false; var any = false; var started = false; var gapFrom: Double? }
+    private struct Heard { var echoCancelled = false; var last = 0.0; var sound = false; var any = false; var patience = 4.0; var gapFrom: Double? }
     private let heardLock = NSLock()
     private var heard = Heard()
 
@@ -61,6 +69,13 @@ public final class MicrophoneCapture: @unchecked Sendable {
 
     static func log(_ message: String) {
         FileHandle.standardError.write(Data("[\(ISO8601DateFormatter().string(from: Date()))] microphone: \(message)\n".utf8))
+    }
+
+    /// macOS sometimes blocks these calls while devices change; the log then says which one.
+    private static func timed<T>(_ step: String, _ work: () throws -> T) rethrows -> T {
+        let start = now
+        defer { if now - start > 1 { log(String(format: "%@ took %.1f s", step, now - start)) } }
+        return try work()
     }
 
     private static var now: Double { ProcessInfo.processInfo.systemUptime }
@@ -98,6 +113,17 @@ public final class MicrophoneCapture: @unchecked Sendable {
         timer = nil
         close()
         buffers.finish()
+        if !retired.isEmpty { freeWhenCalm() }
+    }
+
+    private func freeWhenCalm() {
+        queue.asyncAfter(deadline: .now() + 1) { [self] in
+            if InputDevice.wanted(named: deviceName) != opened {   // nobody else looks after the take
+                opened = InputDevice.wanted(named: deviceName)
+                lastChange = Self.now
+            }
+            if Self.now - lastChange > Self.calmSeconds { retired = [] } else { freeWhenCalm() }
+        }
     }
 
     private func close() {
@@ -107,6 +133,10 @@ public final class MicrophoneCapture: @unchecked Sendable {
             if engine.isRunning { engine.stop() }
             engine.inputNode.removeTap(onBus: 0)
             engine.reset()
+            if Self.now - lastChange < Self.calmSeconds {
+                if let unit = engine.inputNode.audioUnit { AudioUnitUninitialize(unit) }
+                retired.append(engine)
+            }
         }
         engine = nil
     }
@@ -114,6 +144,9 @@ public final class MicrophoneCapture: @unchecked Sendable {
     private func check() {
         guard !stopped else { return }
         let now = Self.now
+        if retired.count > 6, now - lastChange > Self.calmSeconds {
+            Self.timed("freeing closed engines") { retired = [] }
+        }
         guard engine != nil else {
             // The takes' clock and their silence rules run on samples, so the time without a device is silence.
             if let from = gapFrom, let silence = Self.silence(seconds: now - from) { _ = buffers.yield(silence) }
@@ -121,36 +154,54 @@ public final class MicrophoneCapture: @unchecked Sendable {
             if now >= nextTry { reopen(nil) }
             return
         }
-        if let target = InputDevice.wanted(named: deviceName), target != opened {
+        if let target = Self.timed("asking for the input device", { InputDevice.wanted(named: deviceName) }), target != opened {
             return reopen("the input device is now \(InputDevice.name(of: target) ?? "unknown")")
         }
         heardLock.lock()
-        let last = heard.last, patience = heard.started ? 2.0 : 4.0, zeros = heard.any && !heard.sound
+        let last = heard.last, patience = heard.patience, zeros = heard.any && !heard.sound
         heard.any = false
         heard.sound = false
         heardLock.unlock()
-        if now - last > patience { return reopen("no sound data for \(Int(patience)) s") }
+        if now - last > patience { return reopen("no sound data for \(patience) s") }
         if watch.check(zeros: zeros, now: now) { reopen("only exact silence; next check after \(Int(watch.pause)) s") }
     }
 
     private func settingsChanged(_ id: ObjectIdentifier) {
         // Starting voice processing posts this notice as well; then the engine runs on, with the same format.
-        guard !stopped, let engine, ObjectIdentifier(engine) == id,
-            !engine.isRunning || engine.inputNode.outputFormat(forBus: 0) != openedFormat
-        else { return }
+        guard !stopped, let engine, ObjectIdentifier(engine) == id else { return }
+        lastChange = Self.now
+        let sameFormat = engine.inputNode.outputFormat(forBus: 0) == openedFormat
+        if engine.isRunning, sameFormat { return }
+        // Choosing a device that is not the default one posts it too, after the start, and stops the engine. A fresh
+        // engine would get the same notice again and again, so this one goes on.
+        if sameFormat, restarts < 3 {
+            restarts += 1
+            heardLock.lock()
+            if heard.gapFrom == nil { heard.gapFrom = heard.last }
+            heard.last = Self.now
+            heard.patience = 1.5   // started again, some devices deliver nothing
+            heardLock.unlock()
+            do {
+                try engine.start()
+                return Self.log("the audio device stopped after a change of its settings; started it again")
+            } catch { Self.log("could not start the audio device again: \(error.localizedDescription)") }
+        }
         reopen("the audio device's settings changed")
     }
 
     /// Closes the engine and opens a fresh one: an engine keeps the device it was made with. A device or its new format
     /// can take a moment to settle, so failures are tried again for a minute; then the take ends with the audio so far.
     private func reopen(_ reason: String?) {
-        if let reason { Self.log("\(reason); opening the microphone again") }
+        if let reason {
+            Self.log("\(reason); opening the microphone again")
+            lastChange = Self.now
+        }
         if engine != nil {
             heardLock.lock()
-            gapFrom = heard.last
+            gapFrom = heard.gapFrom ?? heard.last   // no data yet since the last opening: the gap began before it
             heardLock.unlock()
         }
-        close()
+        Self.timed("closing the microphone") { close() }
         do {
             try open()
             failingSince = nil
@@ -233,6 +284,7 @@ public final class MicrophoneCapture: @unchecked Sendable {
         try engine.start()
         opened = target
         openedFormat = format
+        restarts = 0
         observer = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
         ) { [weak self, id = ObjectIdentifier(engine)] _ in
@@ -259,7 +311,7 @@ public final class MicrophoneCapture: @unchecked Sendable {
         defer { heardLock.unlock() }
         heard.last = Self.now
         heard.any = true
-        heard.started = true
+        heard.patience = 2
         heard.sound = heard.sound || sound
         guard let from = heard.gapFrom else { return nil }
         heard.gapFrom = nil
