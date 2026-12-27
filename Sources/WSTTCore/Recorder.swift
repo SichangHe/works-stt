@@ -85,7 +85,7 @@ public final class MicrophoneCapture: @unchecked Sendable {
     public func start() throws -> AsyncThrowingStream<AVAudioPCMBuffer, Error> {
         try queue.sync {
             do {
-                try open()
+                try openPatiently()
             } catch {
                 close()
                 buffers.finish()
@@ -227,6 +227,19 @@ public final class MicrophoneCapture: @unchecked Sendable {
         silence.frameLength = frames
         samples.update(repeating: 0, count: Int(frames))
         return silence
+    }
+
+    /// At the start of a take there is no audio to save yet, so a device that does not settle within 3 s ends the take.
+    private func openPatiently() throws {
+        let start = Self.now
+        while true {
+            do { return try open() } catch where Self.now - start < 3 {
+                Self.log("could not open the microphone: \(error.localizedDescription); trying again")
+                close()
+                lastChange = Self.now
+                Thread.sleep(forTimeInterval: 0.3)
+            }
+        }
     }
 
     /// Opens the wanted device. With voice processing, a failure tries once more without it.
