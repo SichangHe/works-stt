@@ -7,6 +7,69 @@ import Foundation
 /// The running microphone. It follows the input device: a new default input, a named device that comes or goes, new
 /// device settings, and a capture that delivers nothing all open a fresh engine in the same take, so its samples go on.
 public final class MicrophoneCapture: @unchecked Sendable {
+    /// While devices change, macOS 26 can block a call on an audio engine for a minute: two of its own locks wait for each
+    /// other. Such calls run on a thread of their own; one that is late is left behind and a fresh engine takes over.
+    private struct Stuck: LocalizedError {
+        let step: String
+        let seconds: Double
+        var errorDescription: String? { "macOS did not finish \(step) within \(Int(seconds)) s" }
+    }
+
+    private final class Outcome<Value>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var result: Result<Value, any Error>?
+        private var leftBehind = false
+
+        /// False when nobody waits any more.
+        func deliver(_ value: Result<Value, any Error>) -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            result = value
+            return !leftBehind
+        }
+
+        func take() -> Result<Value, any Error>? {
+            lock.lock()
+            defer { lock.unlock() }
+            leftBehind = result == nil
+            return result
+        }
+    }
+
+    /// An engine being opened or used. Left behind, it may still start, but its sound is dropped.
+    private final class Opening: @unchecked Sendable {
+        private let lock = NSLock()
+        private var dropped = false
+        var engine: AVAudioEngine?
+        var format: AVAudioFormat?
+        var used: AudioDeviceID = 0
+        var echoCancelled = false
+        var vpTime = "", startTime = ""
+
+        var isDropped: Bool {
+            get { lock.lock(); defer { lock.unlock() }; return dropped }
+            set { lock.lock(); dropped = newValue; lock.unlock() }
+        }
+    }
+
+    /// Runs `work` on its own thread and waits at most `seconds`. `late` runs there when `work` ends after that.
+    private static func limited<Value>(
+        _ step: String, seconds: Double, late: @escaping @Sendable () -> Void = {}, _ work: @escaping @Sendable () throws -> Value
+    ) throws -> Value {
+        let outcome = Outcome<Value>(), done = DispatchSemaphore(value: 0)
+        let thread = Thread {
+            let result = Result { try work() }
+            if !outcome.deliver(result) { late() }
+            done.signal()
+        }
+        thread.qualityOfService = .userInitiated
+        thread.stackSize = 4 << 20
+        thread.start()
+        _ = done.wait(timeout: .now() + seconds)
+        guard let result = outcome.take() else { throw Stuck(step: step, seconds: seconds) }
+        return try result.get()
+    }
+
     private static let bufferedFrames = 64
     private static let tick = 0.5
     private static let giveUpSeconds = 60.0
@@ -23,7 +86,8 @@ public final class MicrophoneCapture: @unchecked Sendable {
     // The hub calls `stop` with its lock held and takes that lock in `onDevice`, so `onDevice` never runs on `queue`.
     private let reports = DispatchQueue(label: "wstt.microphone.reports")
     // Released when closed: macOS keeps the microphone indicator on while an engine that used the input node exists.
-    private var engine: AVAudioEngine?
+    private var opening: Opening?
+    private var engine: AVAudioEngine? { opening?.engine }
     /// Engines closed around a device change. macOS then sends the engine's voice processing a late message, which ends the
     /// process if the engine is gone or just being freed (crash in `IOUnitPropertyListener`, macOS 26). So they are freed
     /// after the take, when no device changed for 10 s; during it only when many have piled up, which slows macOS down.
@@ -31,7 +95,6 @@ public final class MicrophoneCapture: @unchecked Sendable {
     private var lastChange = -Double.infinity
     private static let calmSeconds = 10.0
     private var opened: AudioDeviceID?
-    private var openedFormat: AVAudioFormat?
     /// How often the present engine was started again.
     private var restarts = 0
     private var observer: NSObjectProtocol?
@@ -129,16 +192,37 @@ public final class MicrophoneCapture: @unchecked Sendable {
     private func close() {
         if let observer { NotificationCenter.default.removeObserver(observer) }
         observer = nil
-        if let engine {
-            if engine.isRunning { engine.stop() }
-            engine.inputNode.removeTap(onBus: 0)
-            engine.reset()
-            if Self.now - lastChange < Self.calmSeconds {
-                if let unit = engine.inputNode.audioUnit { AudioUnitUninitialize(unit) }
-                retired.append(engine)
-            }
+        guard let opening else { return }
+        self.opening = nil
+        opening.isDropped = true
+        let recent = Self.now - lastChange < Self.calmSeconds
+        do {
+            try Self.limited("closing the microphone", seconds: 3) { Self.shut(opening, uninitialize: recent) }
+            if recent, let engine = opening.engine { retired.append(engine) }
+        } catch {
+            Self.log(error.localizedDescription)
+            lastChange = Self.now
+            if let engine = opening.engine { retired.append(engine) }
         }
-        engine = nil
+    }
+
+    private static func shut(_ opening: Opening, uninitialize: Bool) {
+        guard let engine = opening.engine else { return }
+        if engine.isRunning { engine.stop() }
+        engine.inputNode.removeTap(onBus: 0)
+        engine.reset()
+        if uninitialize, let unit = engine.inputNode.audioUnit { AudioUnitUninitialize(unit) }
+    }
+
+    /// An engine left behind in `attempt` came back.
+    private func retireLate(_ opening: Opening) {
+        Self.shut(opening, uninitialize: true)
+        queue.async { [self] in
+            Self.log("the engine left behind came back; closed it")
+            lastChange = Self.now
+            if let engine = opening.engine { retired.append(engine) }
+            if stopped { freeWhenCalm() }
+        }
     }
 
     private func check() {
@@ -168,10 +252,13 @@ public final class MicrophoneCapture: @unchecked Sendable {
 
     private func settingsChanged(_ id: ObjectIdentifier) {
         // Starting voice processing posts this notice as well; then the engine runs on, with the same format.
-        guard !stopped, let engine, ObjectIdentifier(engine) == id else { return }
+        guard !stopped, let opening, let engine, ObjectIdentifier(engine) == id else { return }
         lastChange = Self.now
-        let sameFormat = engine.inputNode.outputFormat(forBus: 0) == openedFormat
-        if engine.isRunning, sameFormat { return }
+        let state = try? Self.limited("asking for the audio format", seconds: 3) {
+            (opening.engine?.isRunning == true, opening.engine?.inputNode.outputFormat(forBus: 0) == opening.format)
+        }
+        let (running, sameFormat) = state ?? (false, false)
+        if running, sameFormat { return }
         // Choosing a device that is not the default one posts it too, after the start, and stops the engine. A fresh
         // engine would get the same notice again and again, so this one goes on.
         if sameFormat, restarts < 3 {
@@ -182,7 +269,7 @@ public final class MicrophoneCapture: @unchecked Sendable {
             heard.patience = 1.5   // started again, some devices deliver nothing
             heardLock.unlock()
             do {
-                try engine.start()
+                try Self.limited("starting the audio device again", seconds: 3) { try opening.engine?.start() }
                 return Self.log("the audio device stopped after a change of its settings; started it again")
             } catch { Self.log("could not start the audio device again: \(error.localizedDescription)") }
         }
@@ -201,7 +288,7 @@ public final class MicrophoneCapture: @unchecked Sendable {
             gapFrom = heard.gapFrom ?? heard.last   // no data yet since the last opening: the gap began before it
             heardLock.unlock()
         }
-        Self.timed("closing the microphone") { close() }
+        Self.timed("closing the microphone") { close() }   // its limit is 3 s
         do {
             try open()
             failingSince = nil
@@ -229,11 +316,12 @@ public final class MicrophoneCapture: @unchecked Sendable {
         return silence
     }
 
-    /// At the start of a take there is no audio to save yet, so a device that does not settle within 3 s ends the take.
+    /// At the start of a take there is no audio to save yet, so a device that does not settle within 3 s ends the take
+    /// (longer when macOS itself is stuck).
     private func openPatiently() throws {
         let start = Self.now
         while true {
-            do { return try open() } catch where Self.now - start < 3 {
+            do { return try open() } catch where Self.now - start < (error is Stuck ? 15 : 3) {
                 Self.log("could not open the microphone: \(error.localizedDescription); trying again")
                 close()
                 lastChange = Self.now
@@ -251,7 +339,7 @@ public final class MicrophoneCapture: @unchecked Sendable {
         }
         do {
             try attempt(target)
-        } catch where useVoiceProcessing {
+        } catch where useVoiceProcessing && !(error is Stuck) {
             Self.log("voice processing failed (\(error.localizedDescription)); retrying without echo cancellation")
             close()
             useVoiceProcessing = false
@@ -261,42 +349,18 @@ public final class MicrophoneCapture: @unchecked Sendable {
 
     private func attempt(_ target: AudioDeviceID) throws {
         let t0 = Date()
-        func ms(_ since: Date) -> String { String(format: "%.0f ms", Date().timeIntervalSince(since) * 1000) }
-        let engine = AVAudioEngine()
-        self.engine = engine
-        let input = engine.inputNode
-        let tVP = Date()
-        if useVoiceProcessing {
-            try input.setVoiceProcessingEnabled(true)
-            // Default ducking would quiet the playback the user is listening to.
-            input.voiceProcessingOtherAudioDuckingConfiguration = .init(
-                enableAdvancedDucking: false, duckingLevel: .min)
+        let opening = Opening(), voiceProcessing = useVoiceProcessing, gap = gapFrom
+        do {
+            try Self.limited(
+                "opening the microphone", seconds: voiceProcessing ? 8 : 4, late: { [self] in retireLate(opening) }
+            ) { [self] in try build(opening, target: target, voiceProcessing: voiceProcessing, gapFrom: gap) }
+            self.opening = opening
+        } catch {
+            if error is Stuck { opening.isDropped = true; lastChange = Self.now } else { self.opening = opening }   // `close` follows
+            throw error
         }
-        let vpTime = ms(tVP)
-        if target != InputDevice.systemDefault() { try InputDevice.select(target, for: input, voiceProcessing: useVoiceProcessing) }
-        let format = input.outputFormat(forBus: 0)
-        guard format.sampleRate > 0, format.channelCount > 0 else {
-            throw RecorderError.noInput("the input device reports no usable audio format")
-        }
-        // The tap raises an Objective-C exception, which ends the process, when a device changed its rate just now.
-        guard useVoiceProcessing || input.inputFormat(forBus: 0).sampleRate == format.sampleRate else {
-            throw RecorderError.noInput("the input device is changing its format")
-        }
-        input.installTap(onBus: 0, bufferSize: 4096, format: format) { [weak self] buffer, _ in
-            guard let self, let copy = buffer.detachedFirstChannel() else { return }
-            // The time without a microphone becomes silence, so the take's clock stays right and no two words run together.
-            if let gap = noteSound(copy), let silence = Self.silence(seconds: gap) { _ = buffers.yield(silence) }
-            // When full, the stream has ended with captureOverrun; the hub then ends the takes, which keep their audio so far.
-            if buffers.yield(copy) == .dropped { Self.log("the capture queue is full; ending the capture") }
-        }
-        let tStart = Date()
-        heardLock.lock()
-        heard = Heard(echoCancelled: useVoiceProcessing, last: Self.now, gapFrom: gapFrom)
-        heardLock.unlock()
-        engine.prepare()
-        try engine.start()
+        guard let engine = opening.engine, let format = opening.format else { throw RecorderError.noInput("the engine did not open") }
         opened = target
-        openedFormat = format
         restarts = 0
         observer = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
@@ -304,14 +368,58 @@ public final class MicrophoneCapture: @unchecked Sendable {
             guard let self else { return }
             queue.async { [weak self] in self?.settingsChanged(id) }
         }
-        let used = input.auAudioUnit.deviceID
+        let used = opening.used
         let name = InputDevice.name(of: target) ?? "unknown device"
         // Voice processing and AVAudioEngine may record through a private device that wraps the real one.
         let through = used == target ? "" : " (through \(InputDevice.name(of: used) ?? "device \(used)"))"
         Self.log(
             "\(name)\(through), \(Int(format.sampleRate)) Hz, \(format.channelCount) channel(s), echo cancellation "
-                + "\(input.isVoiceProcessingEnabled ? "on" : "off"); setup \(ms(t0)) (voice processing \(vpTime), engine start \(ms(tStart)))")
+                + "\(opening.echoCancelled ? "on" : "off"); setup \(Self.ms(t0)) (voice processing \(opening.vpTime), engine start \(opening.startTime))")
         reports.async { [onDevice] in onDevice(name) }
+    }
+
+    private static func ms(_ since: Date) -> String { String(format: "%.0f ms", Date().timeIntervalSince(since) * 1000) }
+
+    /// The part of `attempt` that macOS may block; runs on its own thread and touches nothing that belongs to `queue`.
+    private func build(_ opening: Opening, target: AudioDeviceID, voiceProcessing: Bool, gapFrom: Double?) throws {
+        let engine = AVAudioEngine()
+        opening.engine = engine
+        let input = engine.inputNode
+        let tVP = Date()
+        if voiceProcessing {
+            try input.setVoiceProcessingEnabled(true)
+            // Default ducking would quiet the playback the user is listening to.
+            input.voiceProcessingOtherAudioDuckingConfiguration = .init(
+                enableAdvancedDucking: false, duckingLevel: .min)
+        }
+        opening.vpTime = Self.ms(tVP)
+        if target != InputDevice.systemDefault() { try InputDevice.select(target, for: input, voiceProcessing: voiceProcessing) }
+        let format = input.outputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount > 0 else {
+            throw RecorderError.noInput("the input device reports no usable audio format")
+        }
+        // The tap raises an Objective-C exception, which ends the process, when a device changed its rate just now.
+        guard voiceProcessing || input.inputFormat(forBus: 0).sampleRate == format.sampleRate else {
+            throw RecorderError.noInput("the input device is changing its format")
+        }
+        guard !opening.isDropped else { return }
+        input.installTap(onBus: 0, bufferSize: 4096, format: format) { [weak self, weak opening] buffer, _ in
+            guard let self, opening?.isDropped == false, let copy = buffer.detachedFirstChannel() else { return }
+            // The time without a microphone becomes silence, so the take's clock stays right and no two words run together.
+            if let gap = noteSound(copy), let silence = Self.silence(seconds: gap) { _ = buffers.yield(silence) }
+            // When full, the stream has ended with captureOverrun; the hub then ends the takes, which keep their audio so far.
+            if buffers.yield(copy) == .dropped { Self.log("the capture queue is full; ending the capture") }
+        }
+        let tStart = Date()
+        heardLock.lock()
+        if !opening.isDropped { heard = Heard(echoCancelled: voiceProcessing, last: Self.now, gapFrom: gapFrom) }
+        heardLock.unlock()
+        engine.prepare()
+        try engine.start()
+        opening.format = format
+        opening.used = input.auAudioUnit.deviceID
+        opening.echoCancelled = input.isVoiceProcessingEnabled
+        opening.startTime = Self.ms(tStart)
     }
 
     /// The seconds without sound data before `buffer`, once after each reopening.
