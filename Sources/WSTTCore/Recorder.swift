@@ -7,8 +7,8 @@ import Foundation
 /// The running microphone. It follows the input device: a new default input, a named device that comes or goes, new
 /// device settings, and a capture that delivers nothing all open a fresh engine in the same take, so its samples go on.
 public final class MicrophoneCapture: @unchecked Sendable {
-    /// While devices change, macOS 26 can block a call on an audio engine for a minute: two of its own locks wait for each
-    /// other. Such calls run on a thread of their own; one that is late is left behind and a fresh engine takes over.
+    /// When the default input changes while an engine is made, macOS 26 can ask for the device's format over and over for a
+    /// minute (`AVAudioIOUnit::GetHWFormat`), with the engine locked. Such calls run on a thread of their own; one that is late is left behind and a fresh engine takes over.
     private struct Stuck: LocalizedError {
         let step: String
         let seconds: Double
@@ -320,8 +320,11 @@ public final class MicrophoneCapture: @unchecked Sendable {
     /// (longer when macOS itself is stuck).
     private func openPatiently() throws {
         let start = Self.now
+        var patience = 3.0
         while true {
-            do { return try open() } catch where Self.now - start < (error is Stuck ? 15 : 3) {
+            do { return try open() } catch {
+                if error is Stuck { patience = 15 }
+                guard Self.now - start < patience else { throw error }
                 Self.log("could not open the microphone: \(error.localizedDescription); trying again")
                 close()
                 lastChange = Self.now

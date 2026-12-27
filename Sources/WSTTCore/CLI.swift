@@ -323,13 +323,12 @@ Compute `ane` means the audio encoder may use CPU and Neural Engine and the deco
 That is a configuration, not proof of placement: use `profile-model` and `powermetrics`.
 
 Cost: heavy on memory and, while somebody speaks, on the GPU. One `serve` does the work of all commands and frees it all when it exits.
-  memory   about 2.5 GB, up to 4.1 GB at times (--diarize: 3.9 GB in use); --model 0.6b: 1.1 GB, up to 2.4 GB [virtual Mac]
-  GPU      13% of the time while nobody speaks, roughly a third while somebody speaks [M3]
-  CPU      about a third of one core while listening [M3]; 0% with no take running
-  standby  record --standby runs only small CPU models, about 6% of one core without a microphone; the large model stays in memory [virtual Mac]
-  no model record --no-model: under 100 MB, no GPU, about 13% of one core with the microphone and echo cancellation [virtual Mac, v0.12.18];
-           a large model that another command loaded leaves memory 10 min after its last use
-  disk     about 3 GB for models, downloaded once
-[M3]: v0.12.14, real use, a short sample for speech. [virtual Mac]: v0.12.17 on GitHub's Mac, sound from a file.
+  memory   2.6 GB, up to 4.3 GB at times [M3]; --diarize 1.3 GB more; --model 0.6b: 1.1 GB, up to 2.4 GB [virtual Mac]
+  listening   GPU 13% of the time while nobody speaks, roughly a third to a half while somebody speaks; about a third of one CPU core [M3]
+  standby     record --standby, until a start word: GPU 0.2%, 11% of one CPU core [M3]; the large model stays in memory
+  no model    record --no-model: under 100 MB, no GPU, about 13% of one CPU core [virtual Mac]; it starts `serve` without the large model,
+              and one that another command loaded leaves memory 10 min after its last use
+  no take running: no GPU, no CPU. Disk: about 3 GB for models, downloaded once.
+[M3]: with a microphone and echo cancellation, short samples of real use, v0.12.14 and v0.12.17. [virtual Mac]: GitHub's Mac, v0.12.17 and v0.12.18.
 `status`, `stop` and `quit` take very little.
 """
