@@ -23,8 +23,8 @@ public struct DictationResult: Sendable {
 
 /// One dictation take: capture, 16 kHz conversion, streaming transcription, optional diarization.
 /// The capture consumer only copies audio (and feeds the keyword spotter, about 2% of a core), so recording is never blocked by inference.
-/// Cost while it runs, with the 1.7B model: 36% of an M3's GPU time in speech and 13% in silence (v0.12.14); of one CPU core about 40% in
-/// speech, 5% in silence and 6% in standby (virtual Mac, v0.12.17). `diarizer` adds about 1.3 GB of memory.
+/// Cost while it runs, with the 1.7B model on an M3 (v0.12.14, real use): the GPU 13% of the time in silence and roughly a third in speech, and
+/// about a third of one CPU core. In standby about 6% of one core (virtual Mac, v0.12.17, sound from a file). `diarizer` adds about 1.3 GB of memory.
 public final class DictationTake: @unchecked Sendable {
     private let engine: Task<any Qwen3Engine, Error>
     private let session: Qwen3Session

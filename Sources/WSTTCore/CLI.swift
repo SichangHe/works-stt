@@ -311,11 +311,12 @@ BetterTouchTool). The first `toggle` starts `serve` in the background if it is n
 Compute `ane` means the audio encoder may use CPU and Neural Engine and the decoder CPU and GPU.
 That is a configuration, not proof of placement: use `profile-model` and `powermetrics`.
 
-Cost: heavy on memory and, while you speak, on the GPU. One `serve` does the work for all commands.
-  memory   2.5 GB while `serve` runs, up to 4.1 GB at times (--diarize: 3.9 GB in use); --model 0.6b: 1.1 GB, up to 2.4 GB
-  GPU      share of time on an M3: 36% while somebody speaks, 13% in silence (v0.12.14, --model 1.7b)
-  CPU      of one core: about 40% while somebody speaks (0.6b 60%, --diarize 50%), 5% in silence, 0% idle
-  standby  record --standby runs only two small CPU models, about 6% of one core; the large model rests but stays in memory
-  disk     about 3 GB for models, downloaded once; the network is not used after that
-Memory and CPU were measured on a virtual Mac with v0.12.17 (MLX); yours will differ. The rest of the commands take very little.
+Cost: heavy on memory and, while somebody speaks, on the GPU. One `serve` does the work of all commands and frees it all when it exits.
+  memory   about 2.5 GB, up to 4.1 GB at times (--diarize: 3.9 GB in use); --model 0.6b: 1.1 GB, up to 2.4 GB [virtual Mac]
+  GPU      13% of the time while nobody speaks, roughly a third while somebody speaks [M3]
+  CPU      about a third of one core while listening [M3]; 0% with no take running
+  standby  record --standby runs only small CPU models, about 6% of one core without a microphone; the large model stays in memory [virtual Mac]
+  disk     about 3 GB for models, downloaded once
+[M3]: v0.12.14, real use, a short sample for speech. [virtual Mac]: v0.12.17 on GitHub's Mac, sound from a file.
+`status`, `stop` and `quit` take very little.
 """
