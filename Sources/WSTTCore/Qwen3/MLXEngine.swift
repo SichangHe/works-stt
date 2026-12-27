@@ -34,7 +34,8 @@ public actor MLXEngine: Qwen3Engine {
         return try transcribe(samples, language: language)
     }
 
-    /// Transcribes 16 kHz mono audio of up to about 30 seconds.
+    /// Transcribes 16 kHz mono audio of up to about 30 seconds. Expensive: it holds the GPU and the only MLX thread until it returns,
+    /// so other calls wait. On an M1, whole short jobs took 0.5 s for one word, 1.5 s for 5 s and 2.4 s for 10 s of audio (1.7B).
     public func transcribe(_ samples: [Float], language: String?) throws -> String {
         guard samples.count >= 3_200 else { return "" }
         let started = Date()

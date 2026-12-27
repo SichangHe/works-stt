@@ -115,7 +115,7 @@ struct SpeechStretch {
 
 /// Keyword spotting over a take's 16 kHz audio, tuned as the web app's: gain control, one continuous stream, and a second
 /// stream primed with the last 0.6 s at each speech onset (an isolated word after a pause is heard far more reliably when
-/// a stream starts just before it). One thread calls `feed`. Costs about 2% of a core (the model decodes at 50x real time).
+/// a stream starts just before it). One thread calls `feed`. Costs about 2% of a core (the model decodes at 50x real time) for as long as sound is fed.
 public final class KeywordDetector: @unchecked Sendable {
     static let ringSamples = 16_000
     static let prerollSamples = 9_600

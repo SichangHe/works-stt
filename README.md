@@ -60,6 +60,7 @@ Common options: `--diarize` (speaker labels; off by default), `--no-clipboard`, 
   - macOS 26 or newer: Core ML (`raymondchins/qwen3-asr-*-coreml`). On macOS 26.7 it loaded in seconds.
   - macOS 14 and 15: MLX on the GPU (`mlx-community/Qwen3-ASR-*-8bit`). Core ML's stateful decoder needs macOS 15, and on a hosted macOS 15.8 runner its first compile did not finish in 7 minutes.
   - macOS 14 is untested on real hardware: GitHub has no hosted macOS 14 Apple Silicon runners. The MLX path was tested on hosted macOS 15 runners, and the binary's minimum OS is 14.0.
+- Cost in memory, GPU and CPU: at the end of `wstt help`.
 - About 3 GB of disk for models, stored in the standard Hugging Face hub cache so other apps can share them: `$HF_HUB_CACHE`, else `$HF_HOME/hub`, else `$XDG_CACHE_HOME/huggingface/hub`, else `~/.cache/huggingface/hub`, as `models--raymondchins--qwen3-asr-<size>-coreml` (Core ML) or `models--mlx-community--Qwen3-ASR-<SIZE>-8bit` (MLX), each with `{blobs,snapshots/<commit>,refs}`. An existing copy of the pinned commit is reused; files that are missing or of the wrong size are fetched, and each downloaded LFS file is SHA-256 checked. (FluidAudio stores its diarizer models itself; `setup` downloads them too, though only `--diarize` uses them.)
 
 ## measured results

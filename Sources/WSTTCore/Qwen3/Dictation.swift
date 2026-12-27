@@ -23,6 +23,8 @@ public struct DictationResult: Sendable {
 
 /// One dictation take: capture, 16 kHz conversion, streaming transcription, optional diarization.
 /// The capture consumer only copies audio (and feeds the keyword spotter, about 2% of a core), so recording is never blocked by inference.
+/// Cost while it runs, with the 1.7B model: 36% of an M3's GPU time in speech and 13% in silence (v0.12.14); of one CPU core about 40% in
+/// speech, 5% in silence and 6% in standby (virtual Mac, v0.12.17). `diarizer` adds about 1.3 GB of memory.
 public final class DictationTake: @unchecked Sendable {
     private let engine: Task<any Qwen3Engine, Error>
     private let session: Qwen3Session
@@ -255,6 +257,8 @@ final class LiveLabels: @unchecked Sendable {
 }
 
 public enum Qwen3Runtime {
+    /// Loads the model, once per process: 2.5 GB of memory for 1.7B and 1.1 GB for 0.6B until the process ends, up to 4.1 and 2.4 GB at
+    /// times (MLX, virtual Mac). The first call ever also downloads the model.
     public static func engineTask(variant: Qwen3Variant, compute: ComputePolicy) -> Task<any Qwen3Engine, Error> {
         Task.detached(priority: .userInitiated) {
             if Qwen3Backend.current == .coreml, #available(macOS 15.0, *) {
@@ -286,7 +290,8 @@ public enum Qwen3Runtime {
         return TranscriptDocument(text: text, processingSeconds: Date().timeIntervalSince(started))
     }
 
-    /// Offline path for files: the same segmenter, run as fast as the model allows.
+    /// Offline path for files: the same segmenter, run as fast as the model allows. It keeps the GPU busy until it ends, and holds the
+    /// whole file in memory as 16 kHz floats (230 MB per hour).
     public static func transcribeFile(
         path: String, engineTask: Task<any Qwen3Engine, Error>,
         diarizer: DiarizerModels?, language: String?
