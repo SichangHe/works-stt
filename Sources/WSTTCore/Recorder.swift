@@ -36,7 +36,7 @@ public final class MicrophoneCapture: @unchecked Sendable {
     private var nextTry = 0.0
     private var gapFrom: Double?
 
-    private struct Heard { var last = 0.0; var sound = false; var any = false; var started = false; var gapFrom: Double? }
+    private struct Heard { var echoCancelled = false; var last = 0.0; var sound = false; var any = false; var started = false; var gapFrom: Double? }
     private let heardLock = NSLock()
     private var heard = Heard()
 
@@ -50,6 +50,13 @@ public final class MicrophoneCapture: @unchecked Sendable {
         useVoiceProcessing = wantsVoiceProcessing
         self.deviceName = deviceName
         self.onDevice = onDevice
+    }
+
+    /// Whether echo cancellation runs now: it is not always asked for, and macOS can refuse it.
+    var echoCancelled: Bool {
+        heardLock.lock()
+        defer { heardLock.unlock() }
+        return heard.echoCancelled
     }
 
     static func log(_ message: String) {
@@ -220,7 +227,7 @@ public final class MicrophoneCapture: @unchecked Sendable {
         }
         let tStart = Date()
         heardLock.lock()
-        heard = Heard(last: Self.now, gapFrom: gapFrom)
+        heard = Heard(echoCancelled: useVoiceProcessing, last: Self.now, gapFrom: gapFrom)
         heardLock.unlock()
         engine.prepare()
         try engine.start()

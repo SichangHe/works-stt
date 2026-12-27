@@ -110,11 +110,13 @@ public final class DictationTake: @unchecked Sendable {
         if standby != nil { onMode?(canStandBy ? "mode: standby" : "mode: live", 0) }
         if standby != nil, !canStandBy { session.reportDone() }
         let watchesSpeech = canStandBy
+        let fromFile = fileBuffers != nil
         let session = self.session
         consumer = Task { [micSamples, fileBuffers, speech, gate] in
             var chunker = DiarizationChunker()
             var stretch = SpeechStretch()   // until the detector's model is downloaded
             var liveSamples = 0
+            var toldStart = false
             defer { audioPipe?.finish() }
             func take(_ samples: [Float]) {
                 audioPipe?.send(samples)
@@ -142,7 +144,11 @@ public final class DictationTake: @unchecked Sendable {
                     if liveSamples / (300 * 16_000) > before { DictationService.log("live for \(liveSamples / 16_000 / 60) min, not asked to stand by") }
                 }
                 if watchesSpeech, let started = speech == nil ? stretch.feed(samples) : speech?.feed(samples), session.isStandingBy {
-                    onMode?(started ? "speech: start" : "speech: end", Double(session.samplesReceived) / 16_000)
+                    // Without echo cancellation the Mac's own reading voice is speech too: 23 of 23 prompts, with it 0 of 24.
+                    if fromFile || MicrophoneHub.shared.echoCancelled || (toldStart && !started) {
+                        onMode?(started ? "speech: start" : "speech: end", Double(session.samplesReceived) / 16_000)
+                        toldStart = started
+                    }
                 }
                 if let worker {
                     for chunk in chunker.append(samples) { _ = worker.send(chunk) }

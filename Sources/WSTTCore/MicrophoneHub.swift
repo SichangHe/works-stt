@@ -16,6 +16,12 @@ final class MicrophoneHub: @unchecked Sendable {
     private var listeners: [UUID: @Sendable (String) -> Void] = [:]
     private var device: String?
 
+    var echoCancelled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return capture?.echoCancelled ?? false
+    }
+
     /// A take joining a running capture gets that capture's echo-cancellation setting and device.
     /// `onDevice` gets the name of the device recorded from, at the start and after each change.
     func subscribe(
