@@ -59,6 +59,8 @@ public struct RecordOptions: Equatable, Sendable {
     public let device: String?
     /// A named pipe that gets the take's sound.
     public let audioTo: String?
+    /// The large model is neither loaded nor used: only spotted words, speech lines and the pipe.
+    public let noModel: Bool
     public var diarize: Bool { model.diarize }
     public var compute: ComputePolicy { model.compute }
 }
@@ -66,8 +68,11 @@ public struct RecordOptions: Equatable, Sendable {
 public struct ServeOptions: Equatable, Sendable {
     public let model: ModelOptions
     public let output: OutputOptions
+    /// Loads the large model when something first needs it, not at the start.
+    public let loadsModelLater: Bool
 
-    public init(model: ModelOptions, output: OutputOptions) {
+    public init(model: ModelOptions, output: OutputOptions, loadsModelLater: Bool = false) {
+        self.loadsModelLater = loadsModelLater
         self.model = model
         self.output = output
     }
@@ -126,9 +131,9 @@ public enum CLIParser {
             guard parsed.paths.isEmpty else { throw CLIError.unknownOption(parsed.paths[0]) }
             return .setup(parsed.model)
         case "serve":
-            let parsed = try parseShared(rest, allowsDiarization: true, allowsInput: false)
+            let parsed = try parseShared(rest.filter { $0 != "--no-model" }, allowsDiarization: true, allowsInput: false)
             guard parsed.paths.isEmpty else { throw CLIError.unknownOption(parsed.paths[0]) }
-            return .serve(ServeOptions(model: parsed.model, output: parsed.output))
+            return .serve(ServeOptions(model: parsed.model, output: parsed.output, loadsModelLater: rest.contains("--no-model")))
         case "toggle", "start", "stop", "status", "quit":
             guard rest.isEmpty else { throw CLIError.unknownOption(rest[0]) }
             return .control(ControlVerb(rawValue: name)!)
@@ -147,8 +152,12 @@ public enum CLIParser {
                     output: parsed.output
                 ))
         case "record":
-            let parsed = try parseShared(rest, allowsDiarization: true, allowsInput: true)
+            let parsed = try parseShared(rest.filter { $0 != "--no-model" }, allowsDiarization: true, allowsInput: true)
             guard parsed.paths.isEmpty else { throw CLIError.unknownOption(parsed.paths[0]) }
+            let noModel = rest.contains("--no-model")
+            if noModel, parsed.standby != nil || parsed.join || parsed.model.diarize {
+                throw CLIError.invalidValue("--no-model", "with --standby, --join or --diarize")
+            }
             return .record(
                 RecordOptions(
                     inputPath: parsed.inputPath,
@@ -159,7 +168,8 @@ public enum CLIParser {
                     join: parsed.join,
                     standby: parsed.standby,
                     device: parsed.device,
-                    audioTo: parsed.audioTo
+                    audioTo: parsed.audioTo,
+                    noModel: noModel
                 ))
         case "profile-model":
             let parsed = try parseShared(rest, allowsDiarization: false, allowsInput: false)
@@ -280,7 +290,7 @@ wstt — on-device Qwen3-ASR speech-to-text for Apple Silicon
 
 usage:
   wstt setup [--model 1.7b|0.6b]      download and verify models, warm the Neural Engine cache
-  wstt serve [--diarize] [--no-clipboard]   keep models warm and wait for toggle commands
+  wstt serve [--diarize] [--no-clipboard]   keep models warm and wait for toggle commands; --no-model: load them at first use
   wstt toggle                        start recording; run again to stop, transcribe, and copy
   wstt start | stop                  start or stop recording explicitly
   wstt status                        report whether `serve` is idle or recording
@@ -295,6 +305,7 @@ usage:
               [--standby WORD,...]          only the spotter runs until it hears a WORD: `mode: live SECONDS`; the lines
                                         `live` and `standby SECONDS` on stdin switch too; `done: SECONDS`: all speech before it
                                         is in the text printed so far (see README)
+              [--no-model]                  never load or use the large model: no text, only `kws:` and `speech:` lines, --audio-to and --device
               [--device NAME|default]       record from this microphone while it is connected, else the default input;
                                         prints `mic: NAME SECONDS` at the start and at each change
               [--audio-to PIPE]             also write the sound to this named pipe: 16 kHz mono s16le; the take never waits for it
@@ -316,6 +327,7 @@ Cost: heavy on memory and, while somebody speaks, on the GPU. One `serve` does t
   GPU      13% of the time while nobody speaks, roughly a third while somebody speaks [M3]
   CPU      about a third of one core while listening [M3]; 0% with no take running
   standby  record --standby runs only small CPU models, about 6% of one core without a microphone; the large model stays in memory [virtual Mac]
+  no model record --no-model starts `serve` without the large model: small CPU models only; a model another command loaded leaves after 10 min
   disk     about 3 GB for models, downloaded once
 [M3]: v0.12.14, real use, a short sample for speech. [virtual Mac]: v0.12.17 on GitHub's Mac, sound from a file.
 `status`, `stop` and `quit` take very little.

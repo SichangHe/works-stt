@@ -35,7 +35,7 @@ extension MLXEngine {
         guard samples.count >= 3_200 else { return "" }
         let started = Date()
         var clock = StepClock()
-        guard await makeWay(&clock, wanted), let tokenizer = model.tokenizer else { return nil }
+        guard await makeWay(&clock, wanted), loaded != nil, let tokenizer = model.tokenizer else { return nil }
 
         let (mel, _, audioTokens) = model.preprocessAudio(MLXArray(samples))
         let hint = SpeechCheck.hint(samples: samples.count)

@@ -34,10 +34,12 @@ public final class DictationTake: @unchecked Sendable {
     private let diarization: BackgroundStreamWorker<[Float], [SpeakerSpan]>?
     private let language: String?
     private let canStandBy: Bool
+    private let noModel: Bool
     private let onMode: (@Sendable (String, Double) -> Void)?
 
     /// `dropsLateSpeech`: for the endless hands-free stream, where hearing the newest command matters more than
     /// a complete transcript. A hotkey take keeps every word, however late.
+    /// `noModel`: standby that never ends, and `engine` is never used: only the spotter, the speech detector and the pipe run.
     public init(
         input: AudioInput,
         engine: Task<any Qwen3Engine, Error>,
@@ -52,6 +54,7 @@ public final class DictationTake: @unchecked Sendable {
         onCommit: (@Sendable (SpeechSegment) -> Void)? = nil,
         onJoined: (@Sendable (JoinedSegments) -> Void)? = nil,
         standby: [String]? = nil,
+        noModel: Bool = false,
         speech: SpeechDetector? = nil,
         gate: SpeechDetector? = nil,
         reportsDevice: Bool = false,
@@ -60,6 +63,7 @@ public final class DictationTake: @unchecked Sendable {
     ) throws {
         self.engine = engine
         self.language = language
+        self.noModel = noModel
         let live: LiveLabels? = onPieces == nil ? nil : LiveLabels(diarized: diarizer != nil, publish: onPieces!)
         var onSegment: (@Sendable (SpeechSegment) -> Void)? = nil
         if let labels = live { onSegment = { segment in labels.add(segment) } }
@@ -68,14 +72,14 @@ public final class DictationTake: @unchecked Sendable {
             onSegment = { segment in labelled?(segment); commit(segment) }
         }
         var onDone: (@Sendable (Int) -> Void)?
-        if standby != nil, let onMode { onDone = { onMode("done:", Double($0) / 16_000) } }
+        if standby != nil, !noModel, let onMode { onDone = { onMode("done:", Double($0) / 16_000) } }
         var onLost: (@Sendable (Int, Int) -> Void)?
         if standby != nil, let onMode {
             onLost = { first, end in onMode("lost: \(String(format: "%.3f", Double(first) / 16_000))", Double(end) / 16_000) }
         }
         session = Qwen3Session(
             engine: engine, language: language, keepAudio: diarizer != nil, live: dropsLateSpeech,
-            standby: standby != nil && keywords != nil, onPartial: onPartial,
+            standby: noModel || (standby != nil && keywords != nil), onPartial: onPartial,
             onTail: onTail, onSegment: onSegment, onJoined: onJoined,
             onDone: onDone, onLost: onLost)
         var micSamples: AsyncThrowingStream<[Float], Error>?
@@ -107,7 +111,7 @@ public final class DictationTake: @unchecked Sendable {
             }
         }
         diarization = worker
-        canStandBy = standby != nil && keywords != nil   // without a spotter nothing could wake the model
+        canStandBy = noModel || (standby != nil && keywords != nil)   // without a spotter nothing could wake the model
         self.onMode = onMode
         if standby != nil { onMode?(canStandBy ? "mode: standby" : "mode: live", 0) }
         if standby != nil, !canStandBy { session.reportDone() }
@@ -173,6 +177,7 @@ public final class DictationTake: @unchecked Sendable {
 
     /// A mode was opened by hand, or none is open any more.
     func set(_ command: StandbyCommand) {
+        if noModel { return }
         defer { session.reportDone() }
         guard canStandBy else {
             onMode?("mode: live", Double(session.samplesReceived) / 16_000)

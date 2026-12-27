@@ -5,20 +5,37 @@ import Foundation
 /// transcription: `stop` clears the active take before it awaits any model work.
 public actor DictationService {
     private let options: ServeOptions
-    private let engine: Task<any Qwen3Engine, Error>
+    /// The large model; nil until something needs it when the server started with `--no-model`, and again after `releaseIdleModel`.
+    private var engine: Task<any Qwen3Engine, Error>?
+    /// Work that uses the large model now, besides `take`.
+    private var modelJobs = 0
+    private var lastModelUse = Date()
     private var diarizer: Task<DiarizerModels, Error>?
     private var take: DictationTake?
     /// The server exits after this long with no recording and no command, to free memory and the models.
     static let idleExitSeconds: TimeInterval = 600
+    /// The large model leaves memory after this long without use, while other work keeps the server running.
+    static let modelIdleSeconds = ProcessInfo.processInfo.environment["WSTT_MODEL_IDLE"].flatMap(TimeInterval.init) ?? 600
     private var lastActivity = Date()
     /// `transcribe`/`record` jobs from other wstt commands now running here.
     private var jobs = 0
 
     public init(options: ServeOptions) {
         self.options = options
-        let engine = Qwen3Runtime.engineTask(variant: options.model.variant, compute: options.model.compute)
-        self.engine = engine
+        engine = options.loadsModelLater ? nil : Self.loadEngine(options.model)
         diarizer = options.model.diarize ? Qwen3Runtime.diarizerTask(compute: options.model.compute) : nil
+        Task.detached { [self] in
+            while true {
+                try? await Task.sleep(for: .seconds(30))
+                await self.exitIfIdle()
+                await self.releaseIdleModel()
+            }
+        }
+    }
+
+    /// Starts loading the large model and warms it up. Costs 2.5 GB of memory (1.7B) until the model is released.
+    private static func loadEngine(_ model: ModelOptions) -> Task<any Qwen3Engine, Error> {
+        let engine = Qwen3Runtime.engineTask(variant: model.variant, compute: model.compute)
         Task.detached {
             let started = Date()
             do {
@@ -28,12 +45,29 @@ public actor DictationService {
                 Self.log("model load failed: \(error.localizedDescription)")
             }
         }
-        Task.detached { [self] in
-            while true {
-                try? await Task.sleep(for: .seconds(30))
-                await self.exitIfIdle()
-            }
-        }
+        return engine
+    }
+
+    private func engineTask() -> Task<any Qwen3Engine, Error> {
+        lastModelUse = Date()
+        if let engine { return engine }
+        Self.log("loading the model")
+        let task = Self.loadEngine(options.model)
+        engine = task
+        return task
+    }
+
+    private func modelJobStarted() { modelJobs += 1; lastModelUse = Date() }
+    private func modelJobEnded() { modelJobs -= 1; lastModelUse = Date() }
+
+    /// A `record --no-model` take can keep the server alive for hours: one hotkey take must not leave the model in memory that long.
+    private func releaseIdleModel() async {
+        guard let old = engine, take == nil, modelJobs == 0, jobs > 0,
+            Date().timeIntervalSince(lastModelUse) >= Self.modelIdleSeconds
+        else { return }
+        engine = nil   // before any wait: a take that starts now loads its own
+        Self.log("the model was not used for \(Int(Self.modelIdleSeconds)) s; releasing it")
+        if let loaded = try? await old.value { await loaded.unload() }
     }
 
     private func exitIfIdle() {
@@ -81,7 +115,7 @@ public actor DictationService {
         // Not `self.diarizer`: a `--diarize` job leaves its model there, and every later hotkey take got speaker labels.
         let speakers = options.model.diarize ? diarizerTask() : nil
         take = try DictationTake(
-            input: input, engine: engine, diarizer: speakers, language: options.model.language, dropsLateSpeech: false,
+            input: input, engine: engineTask(), diarizer: speakers, language: options.model.language, dropsLateSpeech: false,
             onPartial: { text in
                 Self.log("partial: \(text)")
                 PartialWindow.update(text)
@@ -96,6 +130,8 @@ public actor DictationService {
     private func stop() async throws -> String {
         guard let active = take else { return "not recording" }
         take = nil
+        modelJobStarted()
+        defer { modelJobEnded() }
         defer { PartialWindow.update(nil) }
         let result = try await active.stop()
         Self.log(
@@ -169,13 +205,16 @@ public actor DictationService {
 
     private func run(_ request: JobRequest, connection: JobConnection) async throws -> JobResult {
         let model = options.model
-        guard request.variant == model.variant.rawValue, request.compute == model.compute.rawValue else {
+        let noModel = request.kind == .record && request.noModel == true
+        guard noModel || request.variant == model.variant.rawValue && request.compute == model.compute.rawValue else {
             throw ControlError.serverFailed(
                 "wstt serve runs --model \(model.variant.rawValue) --compute \(model.compute.rawValue); "
                     + "use those, or `wstt quit` first so it restarts with yours")
         }
         let diarizer = request.diarize ? diarizerTask() : nil
-        let engine = self.engine
+        let engine = noModel ? Task<any Qwen3Engine, Error> { throw ControlError.serverFailed("this take runs without the model") } : engineTask()
+        if !noModel { modelJobStarted() }
+        defer { if !noModel { modelJobEnded() } }
         switch request.kind {
         case .transcribe:
             let models = try await diarizer?.value
@@ -206,6 +245,7 @@ public actor DictationService {
                 try await MicrophonePermission.require()
                 input = .microphone(echoCancellation: true, device: request.device?.isEmpty == false ? request.device : nil)
             }
+            if noModel, request.keywords != nil { _ = try await KeywordAssets.ensure() }   // without the spotter such a take is useless
             var onJoined: (@Sendable (JoinedSegments) -> Void)?
             if request.join == true {
                 onJoined = { joined in connection.send("J", JoinedEvent(first: joined.first, last: joined.last, text: joined.text)) }
@@ -219,7 +259,8 @@ public actor DictationService {
                 keywords: keywordDetector(request.keywords),
                 onKeyword: { connection.send("K", $0) },
                 onCommit: { connection.send("S", SegmentEvent(index: $0.index, start: $0.startSeconds, text: $0.text)) },
-                onJoined: onJoined, standby: request.standby, speech: request.standby == nil ? nil : speechDetector(), gate: speechDetector(threshold: 0.3, shortest: 0.05),
+                onJoined: onJoined, standby: noModel ? [] : request.standby, noModel: noModel,
+                speech: noModel || request.standby != nil ? speechDetector() : nil, gate: noModel ? nil : speechDetector(threshold: 0.3, shortest: 0.05),
                 reportsDevice: request.device != nil, audioPipe: request.audioTo.map(AudioPipe.init(path:)),
                 onMode: { connection.send("M", ModeEvent(event: $0, seconds: $1)) })
             // Stop when the client sends an empty line or disconnects, or when the input ends by itself: a file, or a lost

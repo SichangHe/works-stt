@@ -306,6 +306,19 @@ final class JoinedSegmentsTests: XCTestCase {
         _ = try await session.finish()
     }
 
+    func testNoModelOption() throws {
+        guard case .record(let on) = try CLIParser.parse(["record", "--no-model", "--audio-to", "/tmp/p"]), case .record(let off) = try CLIParser.parse(["record"]),
+            case .serve(let later) = try CLIParser.parse(["serve", "--no-model", "--model", "0.6b"]), case .serve(let now) = try CLIParser.parse(["serve"])
+        else { return XCTFail("record and serve expected") }
+        XCTAssertTrue(on.noModel)
+        XCTAssertEqual(on.audioTo, "/tmp/p")
+        XCTAssertFalse(off.noModel)
+        XCTAssertTrue(later.loadsModelLater)
+        XCTAssertFalse(now.loadsModelLater)
+        for wrong in [["--standby", "ATTENTION"], ["--join"], ["--diarize"]] { XCTAssertThrowsError(try CLIParser.parse(["record", "--no-model"] + wrong)) }
+        XCTAssertThrowsError(try CLIParser.parse(["transcribe", "--no-model"]))
+    }
+
     func testStandbyCommandsAndOption() throws {
         XCTAssertEqual(StandbyCommand("live"), .live)
         XCTAssertEqual(StandbyCommand("standby 12.480"), .standby(seconds: 12.48))

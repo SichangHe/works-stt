@@ -9,9 +9,13 @@ public protocol Qwen3Engine: Sendable {
     /// Work nobody waits for, up to about 30 s of audio: other jobs go first at every step. Nil when `wanted` turned
     /// false, or when this engine cannot take turns (Core ML).
     func transcribeInTurns(_ samples: [Float], language: String?, wanted: @Sendable () -> Bool) async throws -> String?
+    /// Gives the model's memory back. Later calls return no text.
+    func unload() async
 }
 
 extension Qwen3Engine {
+    public func unload() async {}
+
     public func transcribeInTurns(_ samples: [Float], language: String?, wanted: @Sendable () -> Bool) async throws -> String? { nil }
 
     public func transcribe(_ samples: [Float]) async throws -> String {

@@ -82,7 +82,8 @@ struct WSTTMain {
             request.input = options.inputPath.map { absolute($0) }
             request.speed = options.inputSpeed
             request.join = options.join ? true : nil
-            request.standby = options.standby
+            request.noModel = options.noModel ? true : nil
+            request.standby = options.noModel ? [] : options.standby
             request.device = options.device
             request.audioTo = options.audioTo.map { absolute($0) }
             var commands: AsyncStream<String>?

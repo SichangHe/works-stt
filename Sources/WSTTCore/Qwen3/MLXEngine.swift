@@ -21,12 +21,17 @@ public actor MLXEngine: Qwen3Engine {
         return engine
     }
 
-    private var loaded: Qwen3ASRModel?
+    private(set) var loaded: Qwen3ASRModel?
     var model: Qwen3ASRModel { loaded! }
 
     private func loadModel(root: URL) async throws {
         loaded = try await Qwen3ASRModel.fromModelDirectory(root)
         FileHandle.standardError.write(Data("mlx device: \(Device.defaultDevice())\n".utf8))
+    }
+
+    public func unload() {
+        loaded = nil
+        Memory.clearCache()
     }
 
     public func transcribe(_ samples: [Float], language: String?, unlessStaleAt deadline: Date?) throws -> String? {
@@ -37,7 +42,7 @@ public actor MLXEngine: Qwen3Engine {
     /// Transcribes 16 kHz mono audio of up to about 30 seconds. Expensive: it holds the GPU and the only MLX thread until it returns,
     /// so other calls wait. On an M1, whole short jobs took 0.5 s for one word, 1.5 s for 5 s and 2.4 s for 10 s of audio (1.7B).
     public func transcribe(_ samples: [Float], language: String?) throws -> String {
-        guard samples.count >= 3_200 else { return "" }
+        guard samples.count >= 3_200, loaded != nil else { return "" }
         let started = Date()
         let audio = MLXArray(samples)
         let text = SpeechCheck.transcribe(samples: samples.count, language: language, hint: SpeechCheck.hint(samples: samples.count)) { hint, language in

@@ -27,6 +27,8 @@ public struct JobRequest: Codable, Sendable {
     /// `record`: the microphone's name, "" for the default input; then `M` messages `mic: NAME` tell the device in use.
     /// `nil`: the default input, no such messages (also what an older client sends).
     public var device: String?
+    /// `record`: never use or load the large model. `nil`: off. An older server ignores it; the empty `standby` sent with it keeps the model at rest there.
+    public var noModel: Bool?
     /// `record`: a named pipe that gets the sound as 16 kHz mono s16le; `nil`: none.
     public var audioTo: String?
     /// `transcribe`: let every other job go first; `nil` is off.
@@ -125,7 +127,7 @@ public enum JobClient {
         var fd = ControlSocket.connectClient()
         if fd == nil {
             fd = try await ControlClient.launchAndConnect(
-                arguments: ["--model", request.variant, "--compute", request.compute])
+                arguments: ["--model", request.variant, "--compute", request.compute] + (request.noModel == true ? ["--no-model"] : []))
         }
         guard let fd else { throw ControlError.notReachable }
         defer { close(fd) }
