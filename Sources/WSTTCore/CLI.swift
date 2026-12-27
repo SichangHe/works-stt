@@ -327,7 +327,8 @@ Cost: heavy on memory and, while somebody speaks, on the GPU. One `serve` does t
   GPU      13% of the time while nobody speaks, roughly a third while somebody speaks [M3]
   CPU      about a third of one core while listening [M3]; 0% with no take running
   standby  record --standby runs only small CPU models, about 6% of one core without a microphone; the large model stays in memory [virtual Mac]
-  no model record --no-model starts `serve` without the large model: small CPU models only; a model another command loaded leaves after 10 min
+  no model record --no-model: under 100 MB, no GPU, about 13% of one core with the microphone and echo cancellation [virtual Mac, v0.12.18];
+           a large model that another command loaded leaves memory 10 min after its last use
   disk     about 3 GB for models, downloaded once
 [M3]: v0.12.14, real use, a short sample for speech. [virtual Mac]: v0.12.17 on GitHub's Mac, sound from a file.
 `status`, `stop` and `quit` take very little.
