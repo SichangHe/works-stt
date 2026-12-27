@@ -57,9 +57,15 @@ enum InputDevice {
         var hardware = AudioStreamBasicDescription()
         var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
         try check(AudioUnitGetProperty(unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 1, &hardware, &size))
-        guard var format = AVAudioFormat(
-            standardFormatWithSampleRate: hardware.mSampleRate, channels: min(2, max(1, hardware.mChannelsPerFrame)))?.streamDescription.pointee
-        else { throw RecorderError.noInput("the input device reports no usable audio format") }
+        guard hardware.mSampleRate > 0 else { throw RecorderError.noInput("the input device reports no usable audio format") }
+        // AVAudioEngine's own format, 32-bit float with one buffer per channel, filled in here: the pointer from
+        // `AVAudioFormat.streamDescription` is only good while that object lives.
+        let bytes = UInt32(MemoryLayout<Float>.size)
+        var format = AudioStreamBasicDescription(
+            mSampleRate: hardware.mSampleRate, mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagsNativeFloatPacked | kAudioFormatFlagIsNonInterleaved,
+            mBytesPerPacket: bytes, mFramesPerPacket: 1, mBytesPerFrame: bytes,
+            mChannelsPerFrame: min(2, max(1, hardware.mChannelsPerFrame)), mBitsPerChannel: 32, mReserved: 0)
         try check(AudioUnitSetProperty(unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, 1, &format, size))
     }
 
