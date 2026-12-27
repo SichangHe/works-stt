@@ -36,7 +36,7 @@ public final class MicrophoneCapture: @unchecked Sendable {
     private var nextTry = 0.0
     private var gapFrom: Double?
 
-    private struct Heard { var last = 0.0; var sound = false; var any = false; var gapFrom: Double? }
+    private struct Heard { var last = 0.0; var sound = false; var any = false; var started = false; var gapFrom: Double? }
     private let heardLock = NSLock()
     private var heard = Heard()
 
@@ -79,8 +79,10 @@ public final class MicrophoneCapture: @unchecked Sendable {
         return buffers.stream
     }
 
+    /// Does not wait: the hub calls it with its lock held, and closing a device can take long when macOS is changing it.
     public func stop() {
-        queue.sync { end() }
+        buffers.finish()
+        queue.async { [self] in end() }
     }
 
     private func end() {
@@ -116,18 +118,18 @@ public final class MicrophoneCapture: @unchecked Sendable {
             return reopen("the input device is now \(InputDevice.name(of: target) ?? "unknown")")
         }
         heardLock.lock()
-        let last = heard.last, zeros = heard.any && !heard.sound
+        let last = heard.last, patience = heard.started ? 2.0 : 4.0, zeros = heard.any && !heard.sound
         heard.any = false
         heard.sound = false
         heardLock.unlock()
-        if now - last > 2 { return reopen("no sound data for 2 s") }
+        if now - last > patience { return reopen("no sound data for \(Int(patience)) s") }
         if watch.check(zeros: zeros, now: now) { reopen("only exact silence; next check after \(Int(watch.pause)) s") }
     }
 
     private func settingsChanged(_ id: ObjectIdentifier) {
         // Starting voice processing posts this notice as well; then the engine runs on, with the same format.
         guard !stopped, let engine, ObjectIdentifier(engine) == id,
-            !engine.isRunning || (useVoiceProcessing ? engine.inputNode.outputFormat(forBus: 0) : engine.inputNode.inputFormat(forBus: 0)) != openedFormat
+            !engine.isRunning || engine.inputNode.outputFormat(forBus: 0) != openedFormat
         else { return }
         reopen("the audio device's settings changed")
     }
@@ -200,14 +202,13 @@ public final class MicrophoneCapture: @unchecked Sendable {
                 enableAdvancedDucking: false, duckingLevel: .min)
         }
         let vpTime = ms(tVP)
-        if target != InputDevice.systemDefault() { try input.auAudioUnit.setDeviceID(target) }
-        // A node given another device still tells the default device's channels in `outputFormat`.
-        let format = useVoiceProcessing ? input.outputFormat(forBus: 0) : input.inputFormat(forBus: 0)
+        if target != InputDevice.systemDefault() { try InputDevice.select(target, for: input, voiceProcessing: useVoiceProcessing) }
+        let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else {
             throw RecorderError.noInput("the input device reports no usable audio format")
         }
         // The tap raises an Objective-C exception, which ends the process, when a device changed its rate just now.
-        guard useVoiceProcessing || input.outputFormat(forBus: 0).sampleRate == format.sampleRate else {
+        guard useVoiceProcessing || input.inputFormat(forBus: 0).sampleRate == format.sampleRate else {
             throw RecorderError.noInput("the input device is changing its format")
         }
         input.installTap(onBus: 0, bufferSize: 4096, format: format) { [weak self] buffer, _ in
@@ -251,6 +252,7 @@ public final class MicrophoneCapture: @unchecked Sendable {
         defer { heardLock.unlock() }
         heard.last = Self.now
         heard.any = true
+        heard.started = true
         heard.sound = heard.sound || sound
         guard let from = heard.gapFrom else { return nil }
         heard.gapFrom = nil

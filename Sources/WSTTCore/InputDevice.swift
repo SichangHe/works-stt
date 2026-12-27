@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreAudio
 import Foundation
 
@@ -38,6 +39,28 @@ enum InputDevice {
             var bytes: UInt32 = 0
             return AudioObjectGetPropertyDataSize(device, &streams, 0, nil, &bytes) == noErr && bytes > 0
         }
+    }
+
+    /// Makes `input` record from `device`, which is not the default one. Tried on macOS 26 with a 44.1 and a 48 kHz default:
+    /// `AUAudioUnit.setDeviceID` gives silence with voice processing, and without it the node keeps the default's format.
+    static func select(_ device: AudioDeviceID, for input: AVAudioInputNode, voiceProcessing: Bool) throws {
+        guard let unit = input.audioUnit else { throw RecorderError.noInput("the engine has no input unit") }
+        func check(_ status: OSStatus) throws {
+            guard status == noErr else { throw RecorderError.noInput("cannot record from \(name(of: device) ?? "this device") (error \(status))") }
+        }
+        var id = device
+        // With voice processing, element 1 is the microphone and element 0 the loudspeaker.
+        try check(AudioUnitSetProperty(
+            unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, voiceProcessing ? 1 : 0, &id,
+            UInt32(MemoryLayout<AudioDeviceID>.size)))
+        guard !voiceProcessing else { return }
+        var hardware = AudioStreamBasicDescription()
+        var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+        try check(AudioUnitGetProperty(unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 1, &hardware, &size))
+        guard var format = AVAudioFormat(
+            standardFormatWithSampleRate: hardware.mSampleRate, channels: min(2, max(1, hardware.mChannelsPerFrame)))?.streamDescription.pointee
+        else { throw RecorderError.noInput("the input device reports no usable audio format") }
+        try check(AudioUnitSetProperty(unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, 1, &format, size))
     }
 
     private static func address(
