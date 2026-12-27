@@ -28,6 +28,7 @@ public actor DictationService {
             while true {
                 try? await Task.sleep(for: .seconds(30))
                 await self.exitIfIdle()
+                if MicrophoneCapture.audioIsStuck { await self.restartIfFree() }
                 await self.releaseIdleModel()
             }
         }
@@ -212,7 +213,7 @@ public actor DictationService {
             stuck = error is MicrophoneCapture.Stuck
         }
         await jobEnded()
-        if stuck { await restartIfFree() }
+        if stuck || MicrophoneCapture.audioIsStuck { await restartIfFree() }
     }
 
     private func run(_ request: JobRequest, connection: JobConnection) async throws -> JobResult {

@@ -106,6 +106,15 @@ public final class MicrophoneCapture: @unchecked Sendable {
     private var failingSince: Double?
     private var nextTry = 0.0
     private var gapFrom: Double?
+    /// Openings with echo cancellation, one after the other, that macOS did not finish.
+    private var stuckInARow = 0
+
+    private static let stuckLock = NSLock()
+    nonisolated(unsafe) private static var stuckForGood = false
+    nonisolated(unsafe) private static var voiceOpenings = 0
+    /// macOS's echo cancellation can block itself for good during a device change (a lock inside AudioDSP, macOS 26). Then no
+    /// engine with echo cancellation opens in this process any more; only a new process helps.
+    static var audioIsStuck: Bool { stuckLock.withLock { stuckForGood } }
 
     private struct Heard { var echoCancelled = false; var last = 0.0; var sound = false; var any = false; var patience = 4.0; var gapFrom: Double? }
     private let heardLock = NSLock()
@@ -295,13 +304,16 @@ public final class MicrophoneCapture: @unchecked Sendable {
         do {
             try open()
             failingSince = nil
+            stuckInARow = 0
         } catch {
             close()
             let now = Self.now
             let since = failingSince ?? now
             failingSince = since
             Self.log("could not open the microphone: \(error.localizedDescription)")
-            if now - since > Self.giveUpSeconds {
+            stuckInARow = error is Stuck && useVoiceProcessing ? stuckInARow + 1 : 0
+            if stuckInARow >= 2 { Self.stuckLock.withLock { Self.stuckForGood = true } }
+            if now - since > Self.giveUpSeconds || stuckInARow >= 2 {
                 Self.log("giving up; the take ends with the audio captured so far")
                 end()
             }
@@ -393,6 +405,11 @@ public final class MicrophoneCapture: @unchecked Sendable {
         let input = engine.inputNode
         let tVP = Date()
         if voiceProcessing {
+            // For tests: from this opening on, act as the blocked echo cancellation of `audioIsStuck`.
+            if let limit = ProcessInfo.processInfo.environment["WSTT_TEST_STUCK_AFTER"].flatMap(Int.init) {
+                let count = Self.stuckLock.withLock { Self.voiceOpenings += 1; return Self.voiceOpenings }
+                if count > limit { Thread.sleep(forTimeInterval: 600) }
+            }
             try input.setVoiceProcessingEnabled(true)
             // Default ducking would quiet the playback the user is listening to.
             input.voiceProcessingOtherAudioDuckingConfiguration = .init(
