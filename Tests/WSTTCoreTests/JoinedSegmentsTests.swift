@@ -384,6 +384,11 @@ final class JoinedSegmentsTests: XCTestCase {
         pipe.finish()
     }
 
+    func testTheLongestRunOfExactZerosIsFound() {
+        XCTAssertEqual(Qwen3Session.longestZeros([0, 0, 0.1, 0, 0, 0, -0.1, 0][...]), 3)
+        XCTAssertEqual(Qwen3Session.longestZeros([0.1][...]), 0)
+    }
+
     func testDoneNeverComesBeforeTheText() async throws {
         let log = Texts()
         let session = Qwen3Session(

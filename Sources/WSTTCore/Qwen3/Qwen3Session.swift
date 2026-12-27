@@ -450,6 +450,16 @@ public final class Qwen3Session: @unchecked Sendable {
         return nil
     }
 
+    /// Exact zeros mean a dead device or a muted microphone (`DeadCaptureWatch`), or a gate in the audio processing.
+    static func longestZeros(_ samples: ArraySlice<Float>) -> Int {
+        var longest = 0, run = 0
+        for sample in samples {
+            run = sample == 0 ? run + 1 : 0
+            longest = max(longest, run)
+        }
+        return longest
+    }
+
     private func commit(upTo cut: Int, final: Bool = false) {
         // A take without any sound is decoded once, in case the microphone is quieter than all of the above.
         let silent = !recorded && !hasSound && (!final || (live ? levels.count >= Self.framesToKnowRoom : !tasks.isEmpty))
@@ -458,10 +468,11 @@ public final class Qwen3Session: @unchecked Sendable {
             FileHandle.standardError.write(
                 Data(
                     String(
-                        format: "segment %d: %.2f s, %@; loudness: noise %.4f, speech %.4f, end %.4f, pause below %.4f; the take so far: %.1f s of audio in %.1f s; live texts decoded: %d%@\n", tasks.count,
+                        format: "segment %d: %.2f s, %@; loudness: noise %.4f, speech %.4f, end %.4f, pause below %.4f; the take so far: %.1f s of audio in %.1f s; live texts decoded: %d%@; exact zeros for up to %.2f s\n", tasks.count,
                         Double(cut) / Double(Self.rate), final ? "end of the take" : cut < maxSegment && pending.count < maxSegment ? "at a pause" : "at the length limit",
                         noiseFloor, speechLevel(), Self.rms(tail), quietLimit(),
-                        Double(total) / Double(Self.rate), Date().timeIntervalSince(firstAudio ?? Date()), hearings, silent ? "; silent, not decoded" : ""
+                        Double(total) / Double(Self.rate), Date().timeIntervalSince(firstAudio ?? Date()), hearings, silent ? "; silent, not decoded" : "",
+                        Double(Self.longestZeros(pending[0..<cut])) / Double(Self.rate)
                     ).utf8))
         }
         let audio = Array(pending[0..<cut])
