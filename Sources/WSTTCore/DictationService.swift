@@ -70,6 +70,14 @@ public actor DictationService {
         if let loaded = try? await old.value { await loaded.unload() }
     }
 
+    /// macOS's echo cancellation once stayed blocked in a process for good, so that no take could start. The next command starts a
+    /// fresh server.
+    private func restartIfFree() {
+        guard take == nil, jobs == 0, modelJobs == 0 else { return }
+        Self.log("macOS audio is stuck in this process; exiting, the next command starts a new server")
+        exit(1)
+    }
+
     private func exitIfIdle() {
         guard take == nil, jobs == 0, Date().timeIntervalSince(lastActivity) >= Self.idleExitSeconds else { return }
         Self.log("idle for \(Int(Self.idleExitSeconds)) s; exiting")
@@ -98,6 +106,7 @@ public actor DictationService {
             }
         } catch {
             Self.log("error: \(error.localizedDescription)")
+            if error is MicrophoneCapture.Stuck { Task { try? await Task.sleep(for: .milliseconds(200)); restartIfFree() } }
             return "ERR \(error.localizedDescription)"
         }
     }
@@ -191,6 +200,7 @@ public actor DictationService {
     /// Runs a `transcribe` or `record` job for another wstt command on this server's models.
     public nonisolated func job(_ body: Data, fd: Int32) async {
         let connection = JobConnection(fd: fd)
+        var stuck = false
         await jobStarted()
         do {
             let request = try JSONDecoder().decode(JobRequest.self, from: body)
@@ -199,8 +209,10 @@ public actor DictationService {
         } catch {
             Self.log("job error: \(error.localizedDescription)")
             connection.send("E", JobText(text: error.localizedDescription))
+            stuck = error is MicrophoneCapture.Stuck
         }
         await jobEnded()
+        if stuck { await restartIfFree() }
     }
 
     private func run(_ request: JobRequest, connection: JobConnection) async throws -> JobResult {

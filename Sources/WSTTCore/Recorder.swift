@@ -9,7 +9,7 @@ import Foundation
 public final class MicrophoneCapture: @unchecked Sendable {
     /// When the default input changes while an engine is made, macOS 26 can ask for the device's format over and over for a
     /// minute (`AVAudioIOUnit::GetHWFormat`), with the engine locked. Such calls run on a thread of their own; one that is late is left behind and a fresh engine takes over.
-    private struct Stuck: LocalizedError {
+    struct Stuck: LocalizedError {
         let step: String
         let seconds: Double
         var errorDescription: String? { "macOS did not finish \(step) within \(Int(seconds)) s" }
@@ -208,10 +208,13 @@ public final class MicrophoneCapture: @unchecked Sendable {
 
     private static func shut(_ opening: Opening, uninitialize: Bool) {
         guard let engine = opening.engine else { return }
-        if engine.isRunning { engine.stop() }
-        engine.inputNode.removeTap(onBus: 0)
-        engine.reset()
-        if uninitialize, let unit = engine.inputNode.audioUnit { AudioUnitUninitialize(unit) }
+        // The tap stays: during a device change the engine can say it is not running while macOS still delivers sound to it, and
+        // sound without a tap ends the process ("required condition is false: isSink || tap != nullptr").
+        engine.stop()
+        if uninitialize, let unit = engine.inputNode.audioUnit {
+            AudioOutputUnitStop(unit)
+            AudioUnitUninitialize(unit)
+        }
     }
 
     /// An engine left behind in `attempt` came back.
