@@ -27,4 +27,4 @@ Without echo cancellation the Mac's own reading voice counts as speech (23 of 23
 
 ## on a real Mac
 
-Releases are signed ad hoc, so macOS asks for the microphone again after every install. Bundle changes. A fixed certificate would probably cure it; not tried.
+Releases up to v0.12.18 are signed ad hoc, so macOS asks for the microphone again after every install. Bundle changes. Later ones are signed with a fixed self-signed certificate (`scripts/sign`; the key is in the repository's GitHub secrets, valid until 2046), so that macOS can recognise a new version as the same program. Not yet seen: whether the question stops, from the second such install on.
