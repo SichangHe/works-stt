@@ -83,6 +83,6 @@ Swinging room noise on GitHub's Mac, 60 s: v0.12.16 ran the model 26 to 31 times
 
 Dictated messages, December 25 to 27 (431 messages, 16,401 words, several versions): full stop before a small letter 0.4 per 1000 words (before a fix in the Neovim client about 65), after a function word 10 (before about 29); Tokio right 6 times, "Tokyo" 7 times in spite of the vocabulary hint.
 
-`--join` removes most stops at pauses, but on the M3 the last words came up to 0.37 s later (median), so clients leave it off.
+`--join` removes most stops at pauses, but on the M3 the last words came up to 0.37 s later (median). Steven accepted that on Dec 28, so amh.nvim uses it. Not measured: how long live text waits while a join runs.
 
 `--model 0.6b` takes 0.35 to 0.6 of the time, with 4.07% instead of 3.33% word errors on read speech; not used.
