@@ -1,0 +1,24 @@
+#!/bin/sh
+# Signs BINARY with wstt's own fixed certificate, so that macOS can recognise every version as the same program
+# and keep its microphone permission. Fails instead of falling back to an ad hoc signature.
+# Changes the keychain search list: meant for GitHub's Macs.
+# usage: SIGNING_P12_BASE64=... SIGNING_P12_PASSWORD=... scripts/sign BINARY
+set -eu
+binary=$1
+: "${SIGNING_P12_BASE64:?}" "${SIGNING_P12_PASSWORD:?}"
+identifier=io.github.sichanghe.wstt
+dir=$(mktemp -d)
+keychain=$dir/signing.keychain-db
+trap 'security delete-keychain "$keychain" 2>/dev/null || true; rm -rf "$dir"' EXIT
+printf %s "$SIGNING_P12_BASE64" | base64 -D >"$dir/key.p12"
+security create-keychain -p "$SIGNING_P12_PASSWORD" "$keychain"
+security unlock-keychain -p "$SIGNING_P12_PASSWORD" "$keychain"
+security import "$dir/key.p12" -k "$keychain" -f pkcs12 -P "$SIGNING_P12_PASSWORD" -T /usr/bin/codesign
+security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$SIGNING_P12_PASSWORD" "$keychain" >/dev/null
+security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+hash=$(security find-certificate -Z "$keychain" | sed -n 's/^SHA-1 hash: //p' | head -n 1)
+requirement="identifier \"$identifier\" and certificate leaf = H\"$hash\""
+codesign --force --sign "$hash" --keychain "$keychain" --identifier "$identifier" \
+    --requirements "=designated => $requirement" "$binary"
+codesign --verify --strict -R "=$requirement" "$binary"
+codesign -d -r- "$binary"
