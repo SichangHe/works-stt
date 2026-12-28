@@ -13,6 +13,7 @@ Checked 2026-12-23 at commit `b09088b` by reading `Sources`, `Tests`, `scripts`,
   - mel features on CPU (`Qwen3Mel`)
 - main repeated load while recording: partial text re-decodes the whole unfinished segment (up to 20 s for `record`, 30 s for `toggle`), at most every 0.75 s (`Qwen3Session.startPartial`)
 - keyword spotter (`record` only): one thread; the code comment says about 2% of a core, `KeywordDetectorTests` requires under 10%
+- newer measured costs (v0.12.17, v0.12.18): end of `wstt help`, docs/evidence.md
 - idle `serve`: a 30 s timer; exits after 600 s with no take, job, or command (`DictationService.exitIfIdle`); a take left recording keeps it alive
 
 ## RAM

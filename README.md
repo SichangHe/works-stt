@@ -66,7 +66,9 @@ Common options: `--diarize` (speaker labels; off by default), `--no-clipboard`, 
 
 ## measured results
 
-See [docs/evidence.md](docs/evidence.md). Everything there came from GitHub-hosted virtual Macs, which have no physical microphone and may not expose the Neural Engine or a real GPU; absolute speed there is not representative of a physical Mac.
+Device changes and the macOS faults behind them: [docs/microphone.md](docs/microphone.md).
+
+See [docs/evidence.md](docs/evidence.md). Except for the M3 numbers, everything there came from GitHub-hosted virtual Macs, which have no physical microphone and may not expose the Neural Engine or a real GPU; absolute speed there is not representative of a physical Mac.
 
 ## development
 
