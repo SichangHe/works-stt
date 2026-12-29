@@ -17,7 +17,7 @@ model=$HOME/.cache/wstt/kws/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01
 printf '▁FOR E VER @FOREVER\n▁LOVE LY ▁CHI L D @LOVELY_CHILD\n' >"$out/keywords.txt"
 "$bin" quit >/dev/null || true
 sleep 1
-limit 600 "$bin" record --input "$model/test_wavs/1.wav" --keywords "$out/keywords.txt" --no-clipboard >"$out/events.out" 2>"$out/events.err" || note "record failed"
+limit 600 "$bin" record --input "$model/test_wavs/1.wav" --keywords "$out/keywords.txt" --no-clipboard >"$out/events.out" 2>"$out/events.err" || note "record: FAIL"
 tr '\r' '\n' <"$out/events.err" | grep -a '^kws: ' | tee "$out/events.txt"
 grep -q '^kws: FOREVER t=' "$out/events.txt" && note "event line through serve: PASS" || note "event line through serve: FAIL"
 # Cost: the same real-time take with and without the spotter; the difference in `serve`'s CPU time is the spotter's.

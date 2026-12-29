@@ -27,13 +27,16 @@ jobs:
           path: .sherpa
           key: sherpa-${{ hashFiles('scripts/fetch-sherpa') }}
       - name: build
-        env:
-          SIGNING_P12_BASE64: ${{ secrets.SIGNING_P12_BASE64 }}
-          SIGNING_P12_PASSWORD: ${{ secrets.SIGNING_P12_PASSWORD }}
         run: |
           scripts/build dist
           strip dist/wstt
-          scripts/sign dist/wstt
+      - name: sign   # the only step that sees the key: the build runs code of other packages
+        env:
+          SIGNING_P12_BASE64: ${{ secrets.SIGNING_P12_BASE64 }}
+          SIGNING_P12_PASSWORD: ${{ secrets.SIGNING_P12_PASSWORD }}
+        run: scripts/sign dist/wstt
+      - name: pack
+        run: |
           dist/wstt help >/dev/null
           lipo -info dist/wstt
           tar -czf wstt-macos-arm64.tar.gz -C dist wstt mlx.metallib

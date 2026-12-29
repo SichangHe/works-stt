@@ -348,7 +348,8 @@ public final class MicrophoneCapture: @unchecked Sendable {
         }
     }
 
-    /// Opens the wanted device. With voice processing, a failure tries once more without it.
+    /// Opens the wanted device. With voice processing, a failure tries once more without it, but a device that only changed
+    /// its format just now (`noInput`) gets a second try with it first: without it the Mac's own voice would be transcribed.
     private func open() throws {
         guard let target = InputDevice.wanted(named: deviceName) else { throw RecorderError.noInput("this Mac has no input device") }
         if target != opened {
@@ -356,7 +357,12 @@ public final class MicrophoneCapture: @unchecked Sendable {
             watch = DeadCaptureWatch()
         }
         do {
-            try attempt(target)
+            do { try attempt(target) } catch RecorderError.noInput(let reason) where useVoiceProcessing {
+                Self.log("could not open the microphone: \(reason); trying again with echo cancellation")
+                close()
+                Thread.sleep(forTimeInterval: 0.3)
+                try attempt(target)
+            }
         } catch where useVoiceProcessing && !(error is Stuck) {
             Self.log("voice processing failed (\(error.localizedDescription)); retrying without echo cancellation")
             close()
@@ -374,7 +380,9 @@ public final class MicrophoneCapture: @unchecked Sendable {
             ) { [self] in try build(opening, target: target, voiceProcessing: voiceProcessing, gapFrom: gap) }
             self.opening = opening
         } catch {
-            if error is Stuck { opening.isDropped = true; lastChange = Self.now } else { self.opening = opening }   // `close` follows
+            // Devices are changing: `close`, which follows, must keep this engine, as freeing it now can crash.
+            lastChange = Self.now
+            if error is Stuck { opening.isDropped = true } else { self.opening = opening }
             throw error
         }
         guard let engine = opening.engine, let format = opening.format else { throw RecorderError.noInput("the engine did not open") }

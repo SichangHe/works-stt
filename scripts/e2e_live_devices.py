@@ -54,6 +54,10 @@ def play(d,t,ref=None):   # into every channel: `say` alone uses only channel 3 
         except subprocess.TimeoutExpired: print('  TEST: playing into',d,'hung, try',k+1,flush=True)
 print(sh('SwitchAudioSource','-a','-t','output'))
 part=os.environ['PART']
+def finish():   # a server that crashed late, or was replaced by a fresh one, must not pass
+    import glob
+    time.sleep(10); crashes=glob.glob(os.path.expanduser('~/Library/Logs/DiagnosticReports/wstt*')); ck('no crash report',not crashes,crashes)
+    print('RESULT','PASS' if not bad else 'FAIL',bad,flush=True); os._exit(bad>0)
 def diag(why):   # is the server alive, and where does it wait? else its crash report
     import glob,json
     p=sh('pgrep','-f','wstt serve').split(); print('SERVER',why,p or 'GONE',flush=True); print('LOG '+'LOG '.join(open(LOG,errors='replace').readlines()[-12:]),flush=True)
@@ -83,7 +87,7 @@ if part in ('loopon','loopoff'):   # many switches in one take: does the server 
     im=j['usedImages']
     for fr in (j.get('lastExceptionBacktrace') or [])[:25]: print('  X',im[fr['imageIndex']].get('name'),fr.get('symbol'))
     for fr in j['threads'][j.get('faultingThread',0)]['frames'][:25]: print('  T',im[fr['imageIndex']].get('name'),fr.get('symbol'))
-  print('RESULT','PASS' if not bad else 'FAIL',bad,flush=True); os._exit(bad>0)
+  finish()
 if part=='stuck':   # echo cancellation blocks from the fifth opening on: the take ends with its text, the server makes room
   quit(True); sh(W,'quit'); time.sleep(3); env=dict(os.environ,WSTT_TEST_STUCK_AFTER='4'); env.pop('WSTT_NO_AEC',None); default(A)
   subprocess.Popen([W,'serve','--no-clipboard'],env=env,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=open(LOG,'a')); time.sleep(25)
@@ -96,7 +100,7 @@ if part=='stuck':   # echo cancellation blocks from the fifth opening on: the ta
   f=t.p.stdout.read().decode() if t.p.poll() is not None else 'STILL RUNNING'
   ck('take ends by itself with its text','bicycle' in f.lower(),(round(time.time()-n,1),t.p.returncode,f[:100])); time.sleep(3); ck('server made room',not sh('pgrep','-f','wstt serve').split(),pid)
   quit(True); default(A); t=Take('--device','default',aec=True); ck('a fresh server records again',t.wait('^mic: '+A,time.time(),40) is not None); ck('heard again',heard(t,A,'After the crash we still hear the orange tractor.','tractor')); t.stop()
-  print('RESULT','PASS' if not bad else 'FAIL',bad,flush=True); os._exit(bad>0)
+  finish()
 if part=='named':
   quit()
   for k in range(8):
@@ -105,7 +109,7 @@ if part=='named':
     for _ in range(3): default(A); time.sleep(.3); default(B); time.sleep(.3)
     time.sleep(3); t0=time.time(); t.stop(); d=time.time()-t0; ck(f'named {k}',ok and d<30,(round(d,1),[l for _,l in t.out if 'mic: ' in l]))
     if d>50: quit()
-  print('RESULT','PASS' if not bad else 'FAIL',bad,flush=True); os._exit(bad>0)
+  finish()
 for aec in {'aecoff':(False,),'aecon':(True,)}.get(part,()):
     tag=f'echo cancellation {"wanted" if aec else "off"}:'; quit(aec); default(A); t=Take(aec=aec); time.sleep(3); t.stop(); t=Take('--device','default',aec=aec); T=time.time()
     w=t.wait('^mic: '+A,T,120); ck(tag+' names the first device',w is not None,w)
@@ -120,10 +124,10 @@ for aec in {'aecoff':(False,),'aecon':(True,)}.get(part,()):
         n=time.time(); sh('sudo','killall','coreaudiod'); time.sleep(6); print('  default after restart',sh('SwitchAudioSource','-c','-t','input'))
         ck(tag+' goes on after the sound system restarted',heard(t,B,'After the crash we still hear the orange tractor.','tractor'))
     f=t.stop(); print('   final:',f.strip()); ck(tag+' one take with all',all(x in f.lower() for x in ('bicycle','tractor' if aec else 'elephant')))
-if part in ('aecoff','aecon'): print('RESULT','PASS' if not bad else 'FAIL',bad,flush=True); os._exit(bad>0)
+if part in ('aecoff','aecon'): finish()
 quit(); default(B); t=Take('--device',A,aec=False); T=time.time(); ck('named device used',t.wait('^mic: '+A,T,60) is not None)
 default(A); default(B); time.sleep(3); ck('named device heard',heard(t,A,'The named microphone hears the silver kettle.','kettle')); ck('named device kept',sum('mic: ' in l for _,l in t.out)==1,[l for _,l in t.out if 'mic: ' in l]); t.stop()
 quit(); default(A); t=Take('--device','No Such Microphone',aec=False); T=time.time(); ck('missing name: default',t.wait('^mic: '+A,T,60) is not None); t.stop()
 quit(True); default(B); t=Take('--device',A,aec=True); T=time.time(); ck('named device used, echo cancellation',t.wait('^mic: '+A,T,60) is not None); ck('named device heard, echo cancellation',heard(t,A,'The named microphone hears the silver kettle.','kettle')); t.stop()
 quit(); t=Take(aec=False); T=time.time(); time.sleep(8); ck('no mic lines without the option',not any('mic: ' in l for _,l in t.out)); t.stop()
-print('RESULT','PASS' if not bad else 'FAIL',bad,flush=True); os._exit(bad>0)
+finish()
