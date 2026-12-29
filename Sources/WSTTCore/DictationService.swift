@@ -76,13 +76,13 @@ public actor DictationService {
     private func restartIfFree() {
         guard take == nil, jobs == 0, modelJobs == 0 else { return }
         Self.log("macOS audio is stuck in this process; exiting, the next command starts a new server")
-        exit(1)
+        leaveProcess(1)
     }
 
     private func exitIfIdle() {
         guard take == nil, jobs == 0, Date().timeIntervalSince(lastActivity) >= Self.idleExitSeconds else { return }
         Self.log("idle for \(Int(Self.idleExitSeconds)) s; exiting")
-        exit(0)
+        leaveProcess(0)
     }
 
     static func log(_ message: String) {
@@ -101,7 +101,7 @@ public actor DictationService {
             case .quit:
                 Task.detached {
                     try? await Task.sleep(for: .milliseconds(200))
-                    exit(0)
+                    leaveProcess(0)
                 }
                 return "bye"
             }

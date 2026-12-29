@@ -39,6 +39,6 @@ Read the part you are about to work on. Problems that a test already catches are
 ## the server
 
 - all MLX work stays on the one thread in `MLXEngine.swift`; from several threads Metal aborted on macOS 15
-- the program leaves with `_exit`; a normal exit crashed in MLX's destructors on macOS 15
+- leave the program with `leaveProcess`, never `exit`: a normal exit crashed in MLX's destructors; `scripts/check` refuses `exit`
 - model loading makes no network request once the files are verified; one stalled request held it for over 60 s
 - another program's test must not share the human's server: set `WSTT_SOCKET` and a private `HOME`
