@@ -54,12 +54,18 @@ def play(d,t,ref=None):   # into every channel: `say` alone uses only channel 3 
         except subprocess.TimeoutExpired: print('  TEST: playing into',d,'hung, try',k+1,flush=True)
 print(sh('SwitchAudioSource','-a','-t','output'))
 part=os.environ['PART']
+def show_crash(f):
+    import json
+    head,body=open(f).read().split('\n',1); j=json.loads(body); im=j['usedImages']; print('CRASH',f,'pid',j.get('pid'),j.get('procLaunch'),'to',j.get('captureTime'),j.get('exception'),j.get('asi'),j.get('termination'))
+    for fr in (j.get('lastExceptionBacktrace') or [])[:25]: print('  X',im[fr['imageIndex']].get('name'),fr.get('symbol'))
+    for fr in j['threads'][j.get('faultingThread',0)]['frames'][:25]: print('  T',im[fr['imageIndex']].get('name'),fr.get('symbol'))
 def finish():   # a server that crashed late, or was replaced by a fresh one, must not pass
     import glob
     time.sleep(10); crashes=glob.glob(os.path.expanduser('~/Library/Logs/DiagnosticReports/wstt*')); ck('no crash report',not crashes,crashes)
+    for f in crashes[:3]: show_crash(f)
     print('RESULT','PASS' if not bad else 'FAIL',bad,flush=True); os._exit(bad>0)
 def diag(why):   # is the server alive, and where does it wait? else its crash report
-    import glob,json
+    import glob
     p=sh('pgrep','-f','wstt serve').split(); print('SERVER',why,p or 'GONE',flush=True); print('LOG '+'LOG '.join(open(LOG,errors='replace').readlines()[-12:]),flush=True)
     if p:
         s=subprocess.run(['sudo','sample',p[0],'2','-mayDie'],capture_output=True,text=True).stdout; print('SAMPLE',*[t[:9000] for t in re.split(r'\n(?=    \d+ Thread_)',s) if re.search('AVFAudio|MicrophoneCapture',t)],sep='\n',flush=True)
@@ -67,10 +73,7 @@ def diag(why):   # is the server alive, and where does it wait? else its crash r
         if c: print('SAMPLE coreaudiod',subprocess.run(['sudo','sample',c[0],'1','-mayDie'],capture_output=True,text=True).stdout[:5000],flush=True)
         return
     time.sleep(10)
-    for f in glob.glob(os.path.expanduser('~/Library/Logs/DiagnosticReports/wstt*'))[:1]:
-        j=json.loads(open(f).read().split('\n',1)[1]); im=j['usedImages']; print('CRASH',j.get('exception'),j.get('asi'),j.get('termination'))
-        for fr in (j.get('lastExceptionBacktrace') or [])[:25]: print('  X',im[fr['imageIndex']].get('name'),fr.get('symbol'))
-        for fr in j['threads'][j.get('faultingThread',0)]['frames'][:25]: print('  T',im[fr['imageIndex']].get('name'),fr.get('symbol'))
+    for f in glob.glob(os.path.expanduser('~/Library/Logs/DiagnosticReports/wstt*'))[:1]: show_crash(f)
 if part in ('loopon','loopoff'):   # many switches in one take: does the server crash or hang?
   aec=part=='loopon'; quit(aec); default(A); t=Take(aec=aec); time.sleep(3); t.stop(); t=Take('--device','default',aec=aec); t.wait('^mic: '+A,time.time(),60); time.sleep(3)
   for k in range(16):
@@ -81,12 +84,6 @@ if part in ('loopon','loopoff'):   # many switches in one take: does the server 
       break
     time.sleep(2.5)
   print('LOG'); print(''.join(open(LOG,errors='replace').readlines()[-60:])[-9000:],flush=True); time.sleep(8)
-  import glob,json
-  for f in glob.glob(os.path.expanduser('~/Library/Logs/DiagnosticReports/wstt*'))[:1]:
-    j=json.loads(open(f).read().split('\n',1)[1]); print('CRASH',j.get('exception'),j.get('asi'),j.get('termination'))
-    im=j['usedImages']
-    for fr in (j.get('lastExceptionBacktrace') or [])[:25]: print('  X',im[fr['imageIndex']].get('name'),fr.get('symbol'))
-    for fr in j['threads'][j.get('faultingThread',0)]['frames'][:25]: print('  T',im[fr['imageIndex']].get('name'),fr.get('symbol'))
   finish()
 if part=='stuck':   # echo cancellation blocks from the fifth opening on: the take ends with its text, the server makes room
   quit(True); sh(W,'quit'); time.sleep(3); env=dict(os.environ,WSTT_TEST_STUCK_AFTER='4'); env.pop('WSTT_NO_AEC',None); default(A)
