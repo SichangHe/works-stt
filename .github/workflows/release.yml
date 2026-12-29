@@ -6,6 +6,7 @@ on:
 
 permissions:
   contents: write
+  actions: read
 
 jobs:
   build:
@@ -13,6 +14,14 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
+      - name: refuse a commit whose tests did not all pass
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for workflow in test.yml build.yml; do
+            passed=$(gh run list --workflow "$workflow" --commit "$GITHUB_SHA" --status success --json databaseId -q length)
+            [ "$passed" -gt 0 ] || { echo "::error::no green $workflow run for $GITHUB_SHA: run it, then re-run this job"; exit 1; }
+          done
       - uses: actions/cache@v4
         with:
           path: .sherpa

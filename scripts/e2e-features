@@ -106,3 +106,4 @@ a=$(labels "$out/two-file.txt"); b=$(labels "$out/two-toggle.txt")
 [ "$a" -gt 1 ] && [ "$b" = 0 ] && [ -s "$out/two-toggle.txt" ] && r=PASS || r=FAIL
 note "no speaker labels in a toggle after a --diarize job: $r (labeled lines: job $a, toggle $b)"
 "$bin" quit >/dev/null || true
+! grep -q FAIL "$out/summary.txt" || { echo "a check failed, see above" >&2; exit 1; }

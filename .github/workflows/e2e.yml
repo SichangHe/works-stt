@@ -7,11 +7,19 @@ on:
         description: runner label
         default: macos-26
       script:
-        description: scripts/e2e, scripts/e2e-features, scripts/e2e-kws, scripts/e2e-vocabulary, or scripts/e2e-diarize
+        description: a script and its first arguments; OUT_DIR and BINARY are appended, e.g. scripts/e2e-features or scripts/e2e-live stuck
         default: scripts/e2e-features
       build_run:
         description: ID of a `build` run whose binary to test instead of compiling (saves the build time)
         default: ''
+
+  # `build` calls it for every test.
+  workflow_call:
+    inputs:
+      runner: {type: string, default: macos-26}
+      script: {type: string, required: true}
+      build_run: {type: string, required: true}
+      name: {type: string, required: true}
 
 permissions:
   contents: read
@@ -47,6 +55,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: e2e-${{ github.run_id }}
+          name: e2e-${{ github.run_id }}${{ inputs.name && '-' }}${{ inputs.name }}
           path: e2e-out
           retention-days: 14

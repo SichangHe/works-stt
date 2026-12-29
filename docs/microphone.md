@@ -17,14 +17,4 @@ Without echo cancellation the Mac's own reading voice counts as speech (23 of 23
 
 `--audio-to` is as long as the clock at 96, 48 and 44.1 kHz (0.9989 to 1.0007, 57 s takes).
 
-## testing on GitHub's Macs
-
-- The `end-to-end` workflow takes any script and the ID of a `build` run. It runs under `bash -e` and appends arguments to the last line, so end a script with a line `true`; never use a bare `wait`.
-- Only a server started by the job itself may use the microphone.
-- `sox` playing into BlackHole sometimes hangs, and a machine can lack the BlackHole device: repeat, do not blame wstt. BlackHole 16ch is not understood with echo cancellation, in any version.
-- The first model run is the warm-up: wait for `models ready` in serve.log before counting runs.
-- At most 5 Macs run at once. The API limit (5,000 calls an hour) is shared: poll all runs with one call.
-
-## on a real Mac
-
-Releases up to v0.12.18 are signed ad hoc, so macOS asks for the microphone again after every install. Bundle changes. Later ones are signed with a fixed self-signed certificate (`scripts/sign`; the key is in the repository's GitHub secrets, valid until 2046), so that macOS can recognise a new version as the same program. Not yet seen: whether the question stops, from the second such install on.
+Tests: `scripts/e2e-live`, see [testing.md](testing.md).

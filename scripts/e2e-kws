@@ -30,3 +30,4 @@ for mode in "--no-kws" "--kws-threshold 0.25"; do
     note "serve CPU for a real-time take of $audio s with $mode: $(python3 -I -c "print('%.1f' % ($after - $before))") s"
 done
 "$bin" quit >/dev/null || true
+! grep -q FAIL "$out/summary.txt" || { echo "a check failed, see above" >&2; exit 1; }

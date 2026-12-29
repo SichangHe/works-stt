@@ -2,8 +2,11 @@
 set -eu
 check_log=$(mktemp "${TMPDIR:-/tmp}/wstt-check.XXXXXX")
 trap 'rm -f "$check_log"' EXIT
-for script in scripts/build scripts/check scripts/fetch-sherpa scripts/e2e scripts/e2e-features scripts/e2e-diarize scripts/e2e-kws scripts/e2e-vocabulary install.sh; do
-    sh -n "$script"
+for script in scripts/* install.sh; do
+    case $script in
+    *.py) python3 -I -c 'import sys; compile(open(sys.argv[1]).read(), sys.argv[1], "exec")' "$script" ;;
+    *) sh -n "$script" ;;
+    esac
 done
 "$(dirname "$0")/fetch-sherpa"
 if ! swift test >"$check_log" 2>&1; then
