@@ -94,8 +94,8 @@ for backend in ${BACKENDS:-mlx coreml}; do
     limit 1500 "$bin" setup >"$out/setup-$backend.txt" 2>&1 || { fail "$backend: setup"; continue; }
     for pass in ${PASSES:-without with}; do
         if [ $pass = with ]; then
-            printf '%s\n' Tokio Arc jemalloc poll polled waker wake queued exec 'ghost code' Verus 'work stealing' executor \
-                Claude Codex Haiku Sonnet Opus Zulip nvim Neovim GitHub Anthropic OpenAI TLA+ Exxact Synology AMH M3 Overleaf >"$config/vocabulary.txt"
+            printf '%s\n' Tokio Arc jemalloc poll polled waker 'run queue' queued exec 'ghost code' Verus 'work stealing' executor \
+                Codex Haiku Opus TLA+ Overleaf Postgres Redis Kubernetes Grafana Terraform WebAssembly >"$config/vocabulary.txt"
         fi
         has jargon && for f in "$out"/wav/s*.wav; do only "$f" || continue; note "$backend $pass hint: $(basename "$f" .wav): $(text "$f")"; done
         if has unclear; then

@@ -45,7 +45,7 @@ public final class Qwen3Session: @unchecked Sendable {
     private static let framesToKnowRoom = 20
     /// Kept of a silent piece: a word may begin softly in it, or be spotted a little later.
     private static let keptSilence = rate * 3 / 2
-    private static let partialInterval: TimeInterval = 0.75   // 🧑 2026-12-14 commands started ~4 s late: an utterance ends on a repeated partial, so partials come twice as often
+    private static let partialInterval: TimeInterval = 0.75   // spoken commands must start soon: an utterance ends on a repeated partial, so partials come often
 
     private let engine: Task<any Qwen3Engine, Error>
     private let language: String?
@@ -366,9 +366,9 @@ public final class Qwen3Session: @unchecked Sendable {
     }
 
     /// Loudness above 150 Hz from which a 0.1 s frame may hold speech and is worth the model's work. In silence the model
-    /// ran without a break before: 87 % of an M3's GPU (2026-12-25). One frame is enough, as a mistake here loses words.
-    /// 0.0015: 13 of 72 clips of a real quiet room reached it, words mixed into that room from 0.002 on were all found
-    /// (2026-12-26); 0.0005 without the filter took 37 of the 72 for speech. Steady noise of a louder room does not count.
+    /// ran without a break before: 87 % of an M3's GPU. One frame is enough, as a mistake here loses words.
+    /// 0.0015: 13 of 72 clips of a quiet room reached it, words mixed into that room from 0.002 on were all found;
+    /// 0.0005 without the filter took 37 of the 72 for speech. Steady noise of a louder room does not count.
     /// From noise alone the model writes sentences ("So, I'm going to go to the bathroom.").
     private func soundLimit() -> Float {
         guard levels.count >= Self.framesToKnowRoom else { return 0.0015 }
@@ -396,7 +396,7 @@ public final class Qwen3Session: @unchecked Sendable {
 
     /// Loudness below which audio is a pause. Next to quiet speech the fixed limit would take that speech for one pause,
     /// so there the limit stays well below its loudness. Room noise is not quiet speech: on a MacBook Pro between a
-    /// speaker's sentences it reached 0.0013, the speech 0.014 to 0.11 (2026-12-25).
+    /// speaker's sentences it reached 0.0013, the speech 0.014 to 0.11.
     private func quietLimit() -> Float {
         let usual = max(0.006, noiseFloor * 3)
         let level = speechLevel()

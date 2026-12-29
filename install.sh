@@ -16,7 +16,7 @@ asset=wstt-macos-arm64.tar.gz
 # `uname -m` says x86_64 when the shell runs under Rosetta, so ask the hardware instead.
 [ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] || { echo "wstt needs an Apple Silicon Mac (uname -m: $(uname -m))" >&2; exit 1; }
 major=$(sw_vers -productVersion | cut -d. -f1)
-# 🧑 "Support my version. I'm not upgrading" (macOS 14.4) ... "Also need to be accelerated"
+# macOS 14 must work, with acceleration.
 # Core ML's stateful decoder needs macOS 15 and did not compile in 7 minutes on a hosted macOS 15.8 runner,
 # so macOS 14 and 15 use MLX on the GPU; macOS 26 uses Core ML. `wstt` picks the same way at run time.
 if [ "$major" -lt 14 ] && [ "${WSTT_FORCE:-}" != 1 ]; then

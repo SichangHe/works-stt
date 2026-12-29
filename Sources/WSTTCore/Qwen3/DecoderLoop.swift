@@ -1,7 +1,7 @@
 import Foundation
 
 /// The decoder sometimes gets stuck on a short unclear sound and repeats one word until it is force-stopped:
-/// a 4 s clip came out as "Oh," twelve times (2026-12-22). Such a tail says nothing about what was spoken.
+/// a short clip can come out as one word a dozen times. Such a tail says nothing about what was spoken.
 enum DecoderLoop {
     /// People do repeat a word a few times ("no, no, no"), so only longer runs count as a loop.
     /// The MLX library force-stops after 24 looping tokens: 8 repeats of a three-token word.

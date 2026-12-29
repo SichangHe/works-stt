@@ -39,7 +39,7 @@ public struct TranscriptDocument: Equatable, Sendable {
         self.processingSeconds = processingSeconds
     }
 
-    /// 🧑 "don't put garbage into normal transcription": no timestamps. One speaker gives plain text;
+    /// The text holds only what was said: no timestamps. One speaker gives plain text;
     /// several give one `Speaker N: text` line per turn.
     public var rendered: String {
         let speakers = Set(lines.map(\.speaker).filter { $0 != "unknown" && !$0.isEmpty })

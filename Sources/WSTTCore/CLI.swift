@@ -31,7 +31,7 @@ public struct ModelOptions: Equatable, Sendable {
     public var variant = Qwen3Variant.large
     public var language: String?
     public var compute = ComputePolicy.ane
-    // 🧑 "dilation should only be. Turned on when. Explicitly said so."
+    // Speakers are told apart only when asked for.
     public var diarize = false
 }
 
@@ -329,6 +329,6 @@ Cost: heavy on memory and, while somebody speaks, on the GPU. One `serve` does t
   no model      record --no-model: under 100 MB, no GPU, about 13% of one CPU core [virtual Mac]; it starts `serve` without the large model,
                 and one that another command loaded leaves memory 10 min after its last use
   no take running: no GPU, no CPU. Disk: about 3 GB for models, downloaded once.
-[M3]: with a microphone and echo cancellation, about an hour of real use, v0.12.17. [virtual Mac]: GitHub's Mac, v0.12.17 and v0.12.18.
+[M3]: with a microphone and echo cancellation, v0.12.17. [virtual Mac]: GitHub's Mac, v0.12.17 and v0.12.18.
 `status`, `stop` and `quit` take very little.
 """

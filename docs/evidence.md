@@ -71,18 +71,18 @@ WER: 2.41 %
 
 On `macos-15` (15.8.2) the decoder's first Core ML load did not finish in 7 minutes under `cpu`, `gpu` or `ane` (https://github.com/SichangHe/works-stt/actions/runs/42683370247; a stack sample shows it in `bnns::GraphCompile`). On macOS 26.7.2 it loaded in 7 to 75 s. The program therefore uses Core ML only on macOS 26 or newer, and MLX on macOS 14 and 15.
 
-## energy, noise and mistakes in real use
+## energy, noise and mistakes
 
-An M3 in real use with AirPods and echo cancellation, `record`, share of time:
+An M3 with AirPods and echo cancellation, `record`, share of time:
 
 - v0.12.13, nobody speaks: GPU 82%, 48% of one CPU core
 - v0.12.14, nobody speaks: GPU 13%, CPU 30%
-- v0.12.17 with standby, an hour: at rest GPU 0.1%, CPU 10%; model awake GPU 44%, CPU 25%; the whole hour GPU 17%, CPU 17%. Memory 2.6 GB, peak 4.3 GB
+- v0.12.17 with standby: at rest GPU 0.1%, CPU 10%; model awake GPU 44%, CPU 25%. Memory 2.6 GB, peak 4.3 GB
 
 Swinging room noise on GitHub's Mac, 60 s: v0.12.16 ran the model 26 to 31 times and could invent sentences; from v0.12.17 0 runs. Whispering and far speech are untested.
 
-Dictated messages, December 25 to 27 (431 messages, 16,401 words, several versions): full stop before a small letter 0.4 per 1000 words (before a fix in the Neovim client about 65), after a function word 10 (before about 29); Tokio right 6 times, "Tokyo" 7 times in spite of the vocabulary hint.
+Known mistakes in dictation: a full stop at a pause inside a sentence, and a common word in place of a listed word that sounds the same.
 
-`--join` removes most stops at pauses, but on the M3 the last words came up to 0.37 s later (median). Steven accepted that on Dec 28, so amh.nvim uses it. Not measured: how long live text waits while a join runs.
+`--join` removes most stops at pauses, but on the M3 the last words came up to 0.37 s later (median). amh.nvim uses it. Not measured: how long live text waits while a join runs.
 
 `--model 0.6b` takes 0.35 to 0.6 of the time, with 4.07% instead of 3.33% word errors on read speech; not used.

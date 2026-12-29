@@ -31,7 +31,7 @@ enum Vocabulary {
     static let repeatedWords = 6
 
     /// Whether `text` has `repeatedWords` neighbouring words or three neighbouring entries of `hint` in its order, or is nothing but one or two of them
-    /// ("Huh?" came out as "Haiku.").
+    /// (a short unclear sound can come out as one entry).
     /// A false alarm only costs the hint for that segment.
     static func echoes(_ hint: String, in text: String) -> Bool {
         func words(_ text: some StringProtocol) -> [String] {

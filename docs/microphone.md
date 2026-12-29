@@ -9,7 +9,7 @@ Found on macOS 26 (GitHub's Macs, virtual BlackHole microphones), December 2026.
 - Removing the tap while closing crashes: macOS may still deliver sound though the engine says it is not running (`isSink || tap != nullptr`, SIGABRT). The tap stays; its sound is ignored.
 - Choosing a device that is not the default posts "settings changed" and stops the engine. A fresh engine gets the same notice, so the same one is started again, at most 3 times.
 - `AVAudioFormat.streamDescription` of a temporary object is a dead pointer (error -10868); `InputDevice.select` fills in the format by hand.
-- Some devices deliver nothing or exact zeros after a change: wstt opens again after 5 s of exact zeros, then with growing pauses. Real AirPods gave no exact zeros in 207 segments.
+- Some devices deliver nothing or exact zeros after a change: wstt opens again after 5 s of exact zeros, then with growing pauses. AirPods gave no exact zeros.
 - Switching every 3.5 s can lose a few seconds of sound; every 8 s lost none.
 - Not used: `AUAudioUnit.setDeviceID` (silence with voice processing). Fallback if the faults return: an own AUVoiceProcessingIO unit instead of AVAudioEngine.
 
