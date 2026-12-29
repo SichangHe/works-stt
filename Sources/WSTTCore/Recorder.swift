@@ -281,7 +281,7 @@ public final class MicrophoneCapture: @unchecked Sendable {
             heard.patience = 1.5   // started again, some devices deliver nothing
             heardLock.unlock()
             do {
-                try Self.limited("starting the audio device again", seconds: 3) { try opening.engine?.start() }
+                try Self.limited("starting the audio device again", seconds: 3) { try catchingExceptions { try opening.engine?.start() } }
                 return Self.log("the audio device stopped after a change of its settings; started it again")
             } catch { Self.log("could not start the audio device again: \(error.localizedDescription)") }
         }
@@ -410,7 +410,7 @@ public final class MicrophoneCapture: @unchecked Sendable {
                 let count = Self.stuckLock.withLock { Self.voiceOpenings += 1; return Self.voiceOpenings }
                 if count > limit { Thread.sleep(forTimeInterval: 600) }
             }
-            try input.setVoiceProcessingEnabled(true)
+            try catchingExceptions { try input.setVoiceProcessingEnabled(true) }
             // Default ducking would quiet the playback the user is listening to.
             input.voiceProcessingOtherAudioDuckingConfiguration = .init(
                 enableAdvancedDucking: false, duckingLevel: .min)
@@ -421,24 +421,25 @@ public final class MicrophoneCapture: @unchecked Sendable {
         guard format.sampleRate > 0, format.channelCount > 0 else {
             throw RecorderError.noInput("the input device reports no usable audio format")
         }
-        // The tap raises an Objective-C exception, which ends the process, when a device changed its rate just now.
+        // The tap raises an exception when a device changed its rate just now; it may also change after this check.
         guard voiceProcessing || input.inputFormat(forBus: 0).sampleRate == format.sampleRate else {
             throw RecorderError.noInput("the input device is changing its format")
         }
         guard !opening.isDropped else { return }
-        input.installTap(onBus: 0, bufferSize: 4096, format: format) { [weak self, weak opening] buffer, _ in
+        let tap: AVAudioNodeTapBlock = { [weak self, weak opening] buffer, _ in
             guard let self, opening?.isDropped == false, let copy = buffer.detachedFirstChannel() else { return }
             // The time without a microphone becomes silence, so the take's clock stays right and no two words run together.
             if let gap = noteSound(copy), let silence = Self.silence(seconds: gap) { _ = buffers.yield(silence) }
             // When full, the stream has ended with captureOverrun; the hub then ends the takes, which keep their audio so far.
             if buffers.yield(copy) == .dropped { Self.log("the capture queue is full; ending the capture") }
         }
+        try catchingExceptions { input.installTap(onBus: 0, bufferSize: 4096, format: format, block: tap) }
         let tStart = Date()
         heardLock.lock()
         if !opening.isDropped { heard = Heard(echoCancelled: voiceProcessing, last: Self.now, gapFrom: gapFrom) }
         heardLock.unlock()
-        engine.prepare()
-        try engine.start()
+        try catchingExceptions { engine.prepare() }
+        try catchingExceptions { try engine.start() }
         opening.format = format
         opening.used = input.auAudioUnit.deviceID
         opening.echoCancelled = input.isVoiceProcessingEnabled

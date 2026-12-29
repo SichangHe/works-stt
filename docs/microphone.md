@@ -8,6 +8,7 @@ Found on macOS 26 (GitHub's Macs, virtual BlackHole microphones), December 2026.
 - Freeing an engine with voice processing near a device change crashes (`IOUnitPropertyListener`, SIGSEGV). Closed engines are shut down but kept until no device changed for 10 s, after the take. Freeing after 3 s crashed; keeping all of them blocked macOS for 5 to 15 s.
 - Removing the tap while closing crashes: macOS may still deliver sound though the engine says it is not running (`isSink || tap != nullptr`, SIGABRT). The tap stays; its sound is ignored.
 - Choosing a device that is not the default posts "settings changed" and stops the engine. A fresh engine gets the same notice, so the same one is started again, at most 3 times.
+- A device can change its format between wstt's check and `installTap`, which then raises an Objective-C exception ("format mismatch", SIGABRT); seen once, in 2 full test runs on December 29. Swift cannot catch these: wrap every AVAudioEngine call that can raise in `catchingExceptions`; the microphone is then opened again.
 - `AVAudioFormat.streamDescription` of a temporary object is a dead pointer (error -10868); `InputDevice.select` fills in the format by hand.
 - Some devices deliver nothing or exact zeros after a change: wstt opens again after 5 s of exact zeros, then with growing pauses. AirPods gave no exact zeros.
 - Switching every 3.5 s can lose a few seconds of sound; every 8 s lost none.

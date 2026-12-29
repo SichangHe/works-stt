@@ -38,9 +38,11 @@ let package = Package(
                 .linkedFramework("Accelerate"),
             ]
         ),
+        .target(name: "CatchException"),
         .target(
             name: "WSTTCore",
             dependencies: [
+                "CatchException",
                 "CSherpaOnnx",
                 .product(name: "FluidAudio", package: "FluidAudio"),
                 .product(name: "MLXAudioSTT", package: "mlx-audio-swift"),
