@@ -54,7 +54,7 @@ for v in ('Samantha','Daniel'):
     ck(v+' words after it arrive',bool(re.search(r'blue chair next to the window',f)))
     if kw: 
         text=next((t for t,l,_ in o if t>kw[0][0] and re.search(r'attention|blue|please',l,re.I) and not l.startswith(('kws','mode','speech'))),None); print('   word to first text:',text and round(text-kw[0][0],2),'s')
-    st=[(t,n) for t,l,n in o if l.startswith('mode: standby') and t>1]
+    st=[(t,n) for t,l,n in o if l.startswith('mode: standby') and float(l.split()[2])>0]   # not the one the take starts with
     ck(v+' rests again',bool(st)); 
     if st: end=o[-1][2]; ck(v+' at most 2 runs after standby',end-st[0][1]<=2,str(end-st[0][1])); ck(v+' later speech gives no text',f.lower().count('bridge')<=1,f)
 o,f=take(q(6)+say('Please move the blue chair next to the window.')+q(2),[['.','live']]); show(o); ck('opened by hand',bool(re.search('blue chair',f)),f)

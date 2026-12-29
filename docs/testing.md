@@ -26,5 +26,6 @@
 - a join test that never joined: it needs 2 cuts, and silence at the end so that the join finishes before the take
 - first model run is the warm-up: wait for `models ready` in `serve.log`
 - times measured beside another running `serve` or test are void
+- a limit on the wall clock ("the line after 1 s") hits the wrong line on a slow Mac: use the audio times that wstt prints
 - copy `serve.log` before the next server starts
 - full stops: count a full stop followed by a small letter; "full stop after a function word" missed the fault

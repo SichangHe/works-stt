@@ -18,7 +18,8 @@ standby) script=standby; export WSTT_TRACE=1 ;;
 no-model) script=no_model ;;
 *) echo "unknown part $part" >&2; exit 2 ;;
 esac
-"$bin" setup >"$out/setup.txt" 2>&1
+# no-model checks that nothing downloads the large model
+[ $script = no_model ] || "$bin" setup >"$out/setup.txt" 2>&1
 if [ $script != standby ]; then
     brew install --quiet blackhole-2ch blackhole-16ch switchaudio-osx sox >"$out/brew.txt" 2>&1 || { tail "$out/brew.txt"; exit 1; }
     sudo killall coreaudiod
