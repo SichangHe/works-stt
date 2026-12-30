@@ -41,8 +41,9 @@ def words(text):
 def main():
     out, binary = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
     os.makedirs(out, exist_ok=True)
+    # Only the MLX engine joins; GitHub's virtual Macs take Core ML by themselves.
+    os.environ.update(WSTT_TRACE="1", WSTT_BACKEND="mlx")
     subprocess.run([binary, "setup", "--model", MODEL], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    os.environ["WSTT_TRACE"] = "1"
     failed = False
     for voice, phrases in PHRASES.items():
         x = array.array("h")
