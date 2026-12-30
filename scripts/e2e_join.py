@@ -1,5 +1,5 @@
 # See e2e-join.
-import array, os, re, subprocess, sys, wave
+import array, os, re, shutil, subprocess, sys, wave
 
 RATE, RUNS = 16000, 2
 MODEL = "0.6b"  # GitHub's Macs are too slow for the large one: they drop speech, and then nothing can join
@@ -42,6 +42,7 @@ def main():
     out, binary = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
     os.makedirs(out, exist_ok=True)
     subprocess.run([binary, "setup", "--model", MODEL], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    os.environ["WSTT_TRACE"] = "1"
     failed = False
     for voice, phrases in PHRASES.items():
         x = array.array("h")
@@ -76,6 +77,7 @@ def main():
             if not grew or missing + extra > len(said) // 10:
                 print("FAIL: no join grew over 2 cuts" if not grew else "FAIL: words lost or doubled")
                 failed = True
+    shutil.copy(os.path.expanduser("~/.config/wstt/serve.log"), f"{out}/serve.log")
     sys.exit(failed)
 
 
