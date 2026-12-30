@@ -36,6 +36,25 @@ public final class MicrophoneCapture: @unchecked Sendable {
         }
     }
 
+    /// When an input device last changed, for any take of this process.
+    final class DeviceChanges: @unchecked Sendable {
+        static let calmSeconds = 10.0
+        private let lock = NSLock()
+        private var last = -Double.infinity
+        private var defaultDevice: AudioDeviceID??
+
+        func note(now: Double) { lock.withLock { last = max(last, now) } }
+
+        /// No change for 10 s; another default device than at the last call is a change too.
+        func calm(now: Double, defaultDevice device: AudioDeviceID?) -> Bool {
+            lock.withLock {
+                if let known = defaultDevice, known != device { last = max(last, now) }
+                defaultDevice = .some(device)
+                return now - last > Self.calmSeconds
+            }
+        }
+    }
+
     /// An engine being opened or used. Left behind, it may still start, but its sound is dropped.
     private final class Opening: @unchecked Sendable {
         private let lock = NSLock()
@@ -92,8 +111,8 @@ public final class MicrophoneCapture: @unchecked Sendable {
     /// process if the engine is gone or just being freed (crash in `IOUnitPropertyListener`, macOS 26). So they are freed
     /// after the take, when no device changed for 10 s; during it only when many have piled up, which slows macOS down.
     private var retired: [AVAudioEngine] = []
-    private var lastChange = -Double.infinity
-    private static let calmSeconds = 10.0
+    /// Shared by all takes: engines of an ended take are freed while the next take's devices may be changing.
+    private static let changes = DeviceChanges()
     private var opened: AudioDeviceID?
     /// How often the present engine was started again.
     private var restarts = 0
@@ -192,9 +211,9 @@ public final class MicrophoneCapture: @unchecked Sendable {
         queue.asyncAfter(deadline: .now() + 1) { [self] in
             if InputDevice.wanted(named: deviceName) != opened {   // nobody else looks after the take
                 opened = InputDevice.wanted(named: deviceName)
-                lastChange = Self.now
+                Self.changes.note(now: Self.now)
             }
-            if Self.now - lastChange > Self.calmSeconds { retired = [] } else { freeWhenCalm() }
+            if Self.changes.calm(now: Self.now, defaultDevice: InputDevice.systemDefault()) { retired = [] } else { freeWhenCalm() }
         }
     }
 
@@ -204,13 +223,13 @@ public final class MicrophoneCapture: @unchecked Sendable {
         guard let opening else { return }
         self.opening = nil
         opening.isDropped = true
-        let recent = Self.now - lastChange < Self.calmSeconds
+        let recent = !Self.changes.calm(now: Self.now, defaultDevice: InputDevice.systemDefault())
         do {
             try Self.limited("closing the microphone", seconds: 3) { Self.shut(opening, uninitialize: recent) }
             if recent, let engine = opening.engine { retired.append(engine) }
         } catch {
             Self.log(error.localizedDescription)
-            lastChange = Self.now
+            Self.changes.note(now: Self.now)
             if let engine = opening.engine { retired.append(engine) }
         }
     }
@@ -231,7 +250,7 @@ public final class MicrophoneCapture: @unchecked Sendable {
         Self.shut(opening, uninitialize: true)
         queue.async { [self] in
             Self.log("the engine left behind came back; closed it")
-            lastChange = Self.now
+            Self.changes.note(now: Self.now)
             if let engine = opening.engine { retired.append(engine) }
             if stopped { freeWhenCalm() }
         }
@@ -240,7 +259,9 @@ public final class MicrophoneCapture: @unchecked Sendable {
     private func check() {
         guard !stopped else { return }
         let now = Self.now
-        if retired.count > 6, now - lastChange > Self.calmSeconds {
+        // Asked at every tick: the default can change and come back, and a take with a named device does not look at it.
+        let calm = Self.changes.calm(now: now, defaultDevice: InputDevice.systemDefault())
+        if retired.count > 6, calm {
             Self.timed("freeing closed engines") { retired = [] }
         }
         guard engine != nil else {
@@ -265,7 +286,7 @@ public final class MicrophoneCapture: @unchecked Sendable {
     private func settingsChanged(_ id: ObjectIdentifier) {
         // Starting voice processing posts this notice as well; then the engine runs on, with the same format.
         guard !stopped, let opening, let engine, ObjectIdentifier(engine) == id else { return }
-        lastChange = Self.now
+        Self.changes.note(now: Self.now)
         let state = try? Self.limited("asking for the audio format", seconds: 3) {
             (opening.engine?.isRunning == true, opening.engine?.inputNode.outputFormat(forBus: 0) == opening.format)
         }
@@ -293,7 +314,7 @@ public final class MicrophoneCapture: @unchecked Sendable {
     private func reopen(_ reason: String?) {
         if let reason {
             Self.log("\(reason); opening the microphone again")
-            lastChange = Self.now
+            Self.changes.note(now: Self.now)
         }
         if engine != nil {
             heardLock.lock()
@@ -342,7 +363,7 @@ public final class MicrophoneCapture: @unchecked Sendable {
                 guard Self.now - start < patience else { throw error }
                 Self.log("could not open the microphone: \(error.localizedDescription); trying again")
                 close()
-                lastChange = Self.now
+                Self.changes.note(now: Self.now)
                 Thread.sleep(forTimeInterval: 0.3)
             }
         }
@@ -381,7 +402,7 @@ public final class MicrophoneCapture: @unchecked Sendable {
             self.opening = opening
         } catch {
             // Devices are changing: `close`, which follows, must keep this engine, as freeing it now can crash.
-            lastChange = Self.now
+            Self.changes.note(now: Self.now)
             if error is Stuck { opening.isDropped = true } else { self.opening = opening }
             throw error
         }
