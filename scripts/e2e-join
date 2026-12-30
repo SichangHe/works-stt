@@ -1,0 +1,4 @@
+#!/bin/sh
+# Growing joins from a file of 5 phrases with a pause inside a sentence after each of the first 4: no microphone, no sound.
+# usage: scripts/e2e-join OUT_DIR BINARY
+exec python3 -I -u "$(dirname "$0")/e2e_join.py" "$@"

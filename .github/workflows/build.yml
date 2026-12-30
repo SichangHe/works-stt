@@ -48,6 +48,7 @@ jobs:
         include:
           - {name: features, script: scripts/e2e-features}
           - {name: kws, script: scripts/e2e-kws}
+          - {name: join, script: scripts/e2e-join}
           - {name: invented-words, script: env BACKENDS=mlx PARTS=noise SPOKEN=en scripts/e2e-vocabulary}
           - {name: standby, script: scripts/e2e-live standby}
           - {name: no-model, script: scripts/e2e-live no-model}

@@ -1,0 +1,84 @@
+# See e2e-join.
+import array, os, re, subprocess, sys, wave
+
+RATE, RUNS = 16000, 2
+PHRASES = {
+    "Samantha": [
+        "I was thinking about the small tools that we build for the whole team, and I believe that the first worker in the group should always",
+        "take the next job from the front of the long line, because then nobody in the office has to wait for more than a minute, and all of it is",
+        "much easier to test on a normal day, which is what we all want in the end, and it is also what we promised to",
+        "the people upstairs when they asked us for a plan last week, although they did not say how much of the money we could",
+        "spend on new machines, or who would look after them during the long summer holidays.",
+    ],
+    "Daniel": [
+        "The old plan was to rewrite the whole page before the meeting on Monday, but then I looked at it with a friend, and we could also",
+        "keep the old page and only change the top part of it, so that people see the new date first when they come in, and then",
+        "read the rest when they have more time for it in the evening, or on the train back home after a long day of",
+        "work in the city, where most of them have a desk near the window and a small lamp that they never turn off because",
+        "the switch is hidden behind a heavy shelf full of books that nobody has opened for years.",
+    ],
+}
+
+
+def say(voice, text, path):
+    """The phrase as samples, 8.4 to 9.4 s long, so that wstt cuts in the pause after it and two pieces fit in 20 s."""
+    rate = 170
+    for _ in range(6):
+        subprocess.run(["say", "-v", voice, "-r", str(rate), "-o", path, "--data-format=LEI16@16000", text], check=True)
+        with wave.open(path) as w:
+            x = array.array("h", w.readframes(w.getnframes()))
+        loud = [i for i, v in enumerate(x) if abs(v) > 200]
+        x = x[loud[0] : loud[-1] + 1]
+        if 8.4 <= len(x) / RATE <= 9.2:
+            break
+        rate = max(90, min(300, round(rate * len(x) / RATE / 8.8)))
+    print(f"  phrase of {len(x) / RATE:.2f} s")
+    return x
+
+
+def words(text):
+    return re.findall(r"[a-z']+", text.lower())
+
+
+def main():
+    out, binary = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
+    os.makedirs(out, exist_ok=True)
+    subprocess.run([binary, "setup"], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    failed = False
+    for voice, phrases in PHRASES.items():
+        x = array.array("h")
+        for p in phrases:
+            x += say(voice, p, f"{out}/phrase.wav") + array.array("h", [0] * int(0.8 * RATE))
+        x += array.array("h", [0] * 10 * RATE)
+        clip = f"{out}/{voice}.wav"
+        with wave.open(clip, "wb") as w:
+            w.setparams((1, 2, RATE, 0, "NONE", ""))
+            w.writeframes(x.tobytes())
+        for run in range(RUNS):
+            r = subprocess.run(
+                [binary, "record", "--input", clip, "--no-clipboard", "--no-kws", "--language", "en", "--join"],
+                capture_output=True, timeout=600,
+            )
+            lines = [l for l in re.split(r"\r\x1b\[2K|\n", r.stderr.decode("utf8", "replace")) if l.startswith(("seg: ", "join: "))]
+            joins = [(int(a), int(b), t) for a, b, t in (l.split(" ", 3)[1:] for l in lines if l.startswith("join: "))]
+            print(f"{voice} run {run}: exit {r.returncode}, {len(joins)} joins")
+            print("\n".join("   " + l for l in lines))
+            if not joins:
+                print("FAIL: nothing was joined")
+                failed = True
+                continue
+            first, last, text = joins[-1]
+            said = words(" ".join(phrases[first : last + 1]))
+            heard = words(text)
+            missing = len([w for w in set(said) if heard.count(w) < said.count(w)])
+            extra = len([w for w in set(heard) if heard.count(w) > said.count(w)])
+            left = sum(1 for p in phrases[first:last] if re.search(re.escape(p.split()[-1]) + r"[.?!]", text, re.I))
+            print(f"   last join {first}-{last}: words missing {missing}, extra {extra}; stops left at {left} of {last - first} cuts")
+            grew = any(b - a >= 2 for a, b, _ in joins)
+            if not grew or missing + extra > len(said) // 10:
+                print("FAIL: no join grew over 2 cuts" if not grew else "FAIL: words lost or doubled")
+                failed = True
+    sys.exit(failed)
+
+
+main()
