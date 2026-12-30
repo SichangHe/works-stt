@@ -23,7 +23,7 @@
   - use `--language en`, the vocabulary list in use, real loudness, and noise that swells and fades; steady noise is too easy
   - white noise that swings overstates it: compare rates only within one kind
 - "0 of 0": the file pattern matched nothing; print the count and fail on 0
-- a join test that never joined: it needs 2 cuts, and silence at the end so that the join finishes before the take
+- a join test that never joined: it needs 2 cuts, silence at the end so that the join finishes before the take, and `WSTT_BACKEND=mlx` (GitHub's macOS 26 takes Core ML, which cannot join)
 - first model run is the warm-up: wait for `models ready` in `serve.log`
 - times measured beside another running `serve` or test are void
 - a limit on the wall clock ("the line after 1 s") hits the wrong line on a slow Mac: use the audio times that wstt prints

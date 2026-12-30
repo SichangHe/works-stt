@@ -2,7 +2,7 @@
 import array, os, re, shutil, subprocess, sys, wave
 
 RATE, RUNS = 16000, 2
-MODEL = "0.6b"  # GitHub's Macs are too slow for the large one: they drop speech, and then nothing can join
+MODEL = "0.6b"  # quicker on GitHub's slow Macs
 PHRASES = {
     "Samantha": [
         "I was thinking about the small tools that we build for the whole team, and I believe that the first worker in the group should always",
