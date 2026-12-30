@@ -2,7 +2,7 @@
 import array, os, re, shutil, subprocess, sys, wave
 
 RATE, RUNS = 16000, 2
-MODEL = "0.6b"  # quicker on GitHub's slow Macs
+MODEL = os.environ.get("MODEL", "0.6b")  # quicker on GitHub's slow Macs
 PHRASES = {
     "Samantha": [
         "I was thinking about the small tools that we build for the whole team, and I believe that the first worker in the group should always",
@@ -49,11 +49,12 @@ def main():
         x = array.array("h")
         for p in phrases:
             x += say(voice, p, f"{out}/phrase.wav")
-        x += array.array("h", [0] * 10 * RATE)
         clip = f"{out}/{voice}.wav"
-        with wave.open(clip, "wb") as w:
-            w.setparams((1, 2, RATE, 0, "NONE", ""))
-            w.writeframes(x.tobytes())
+        # The second one ends while the speaker talks, for measuring how long the last words take.
+        for path, sound in ((clip, x + array.array("h", [0] * 10 * RATE)), (f"{out}/{voice}_talking.wav", x[: 45 * RATE])):
+            with wave.open(path, "wb") as w:
+                w.setparams((1, 2, RATE, 0, "NONE", ""))
+                w.writeframes(sound.tobytes())
         for run in range(RUNS):
             r = subprocess.run(
                 [binary, "record", "--input", clip, "--no-clipboard", "--no-kws", "--language", "en", "--model", MODEL, "--join"],
