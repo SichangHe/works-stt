@@ -14,7 +14,7 @@
 
 - build with `scripts/build`; SwiftPM alone cannot compile MLX's Metal shaders
 - `mlx-swift` stays pinned with `exact:`; 0.33.1 changed the source that `scripts/build` patches for macOS 14, and the v0.12.5 release failed
-- "does not contain a scheme named wstt": Xcode's own hiccup, seen once in December 2026; run it again
+- "does not contain a scheme named wstt": Xcode's own hiccup, seen twice in December 2026; `gh run rerun RUN --failed`
 - unit tests need Swift 6.2, so macos-26; macos-15 has 6.1
 - compiler crash or "unable to type-check" in a closure: write out its parameter and result types, or make it a function
 - a type used in a public initializer must be public
