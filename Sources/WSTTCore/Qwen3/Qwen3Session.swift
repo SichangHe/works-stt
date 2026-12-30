@@ -96,6 +96,8 @@ public final class Qwen3Session: @unchecked Sendable {
     private var joined: [(index: Int, audio: [Float])] = []
     /// The newest text sent to `onJoined`; the next join goes on from it.
     private var joinedText: JoinedSegments?
+    /// The newest segment that is never joined: a silent one, or one with a spotted word, which is a command or ends a message.
+    private var notJoined = -1
     /// `joined` when it has two segments or more and was not heard yet.
     private var waitingJoin: (first: Int, last: Int, audio: [Float])?
     /// Samples above the noise since the last segment.
@@ -258,6 +260,7 @@ public final class Qwen3Session: @unchecked Sendable {
     public func wordSpotted(at: Int) {
         lock.lock()
         newestWord = max(newestWord, at)
+        if at <= pendingStart, let index = segmentStarts.lastIndex(where: { $0 < at }) { stopJoining(at: index) }
         if lastHeard < at - Self.rate {
             lastSpotted = min(at, total)
             lastSound = lastSpotted
@@ -493,7 +496,11 @@ public final class Qwen3Session: @unchecked Sendable {
         let engine = self.engine
         let language = self.language
         let onSegment = self.onSegment
-        if !final { extendJoined(with: audio, index: index) }
+        if silent || (newestWord > start && newestWord <= pendingStart) {
+            stopJoining(at: index)
+        } else if !final {
+            extendJoined(with: audio, index: index)
+        }
         if newSpeech > 0 { newestSpoken = index }
         newSpeech = 0
         let onLost = self.onLost
@@ -552,6 +559,14 @@ public final class Qwen3Session: @unchecked Sendable {
         if joined.count > 1 { waitingJoin = (joined[0].index, index, joined.flatMap(\.audio)) }
     }
 
+    /// Text on both sides of this segment belongs to different messages or thoughts.
+    private func stopJoining(at index: Int) {
+        guard index > notJoined else { return }
+        notJoined = index
+        joined.removeAll { $0.index <= index }
+        if let waiting = waitingJoin, waiting.first <= index, index <= waiting.last { waitingJoin = nil }
+    }
+
     /// The model ends every segment with a full stop, also where the speaker only paused to think: at 17 of 18 such
     /// pauses, and at 3 of 17 when it heard both sides as one recording (AMI meetings, 2026-12-24).
     /// Waits until each of the segments was announced with its own text.
@@ -574,18 +589,20 @@ public final class Qwen3Session: @unchecked Sendable {
         }
     }
 
-    /// `join` behind the text joined before, when they share segments. Nil when the two texts do not meet; the next
-    /// join then starts anew.
+    /// `join` behind the text joined before, when they share segments. Nil when the new hearing fits neither the segments' own
+    /// texts nor the text before; the next join then starts anew.
     private func goOn(with join: JoinedSegments) -> JoinedSegments? {
         lock.lock()
         defer { lock.unlock() }
-        guard let before = joinedText, before.first < join.first, before.last >= join.first else {
-            joinedText = join
-            return join
-        }
-        let shared = (join.first...before.last).compactMap { finished[$0] }.joined(separator: " ")
-        joinedText = splicedText(before.text, join.text, shared: shared).map {
-            JoinedSegments(first: before.first, last: join.last, text: $0)
+        let before = joinedText
+        joinedText = nil
+        let own = { (segments: ClosedRange<Int>) -> String in segments.compactMap { self.finished[$0] }.joined(separator: " ") }
+        guard !(join.first...join.last).contains(notJoined), hearingsAgree(own(join.first...join.last), join.text) else { return nil }
+        joinedText = join
+        if let before, before.first < join.first, before.last >= join.first {
+            joinedText = splicedText(before.text, join.text, shared: HeardWords(own(join.first...before.last)).bare.count).map {
+                JoinedSegments(first: before.first, last: join.last, text: $0)
+            }
         }
         return joinedText
     }
