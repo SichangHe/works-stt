@@ -2,6 +2,7 @@
 import array, os, re, subprocess, sys, wave
 
 RATE, RUNS = 16000, 2
+MODEL = "0.6b"  # GitHub's Macs are too slow for the large one: they drop speech, and then nothing can join
 PHRASES = {
     "Samantha": [
         "I was thinking about the small tools that we build for the whole team, and I believe that the first worker in the group should always",
@@ -21,19 +22,16 @@ PHRASES = {
 
 
 def say(voice, text, path):
-    """The phrase as samples, 8.4 to 9.4 s long, so that wstt cuts in the pause after it and two pieces fit in 20 s."""
-    rate = 170
-    for _ in range(6):
-        subprocess.run(["say", "-v", voice, "-r", str(rate), "-o", path, "--data-format=LEI16@16000", text], check=True)
-        with wave.open(path) as w:
-            x = array.array("h", w.readframes(w.getnframes()))
-        loud = [i for i, v in enumerate(x) if abs(v) > 200]
-        x = x[loud[0] : loud[-1] + 1]
-        if 8.4 <= len(x) / RATE <= 9.2:
-            break
-        rate = max(90, min(300, round(rate * len(x) / RATE / 8.8)))
+    """The phrase and a pause, 9.6 s together: wstt cuts at the first pause after 8 s, and two pieces fit in 20 s."""
+    subprocess.run(["say", "-v", voice, "-o", path, "--data-format=LEI16@16000", text], check=True)
+    with wave.open(path) as w:
+        x = array.array("h", w.readframes(w.getnframes()))
+    loud = [i for i, v in enumerate(x) if abs(v) > 200]
+    x = x[loud[0] : loud[-1] + 1]
     print(f"  phrase of {len(x) / RATE:.2f} s")
-    return x
+    if len(x) / RATE > 8.8:
+        sys.exit("FAIL: the phrase is too long for the test")
+    return x + array.array("h", [0] * (int(9.6 * RATE) - len(x)))
 
 
 def words(text):
@@ -43,12 +41,12 @@ def words(text):
 def main():
     out, binary = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
     os.makedirs(out, exist_ok=True)
-    subprocess.run([binary, "setup"], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.run([binary, "setup", "--model", MODEL], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     failed = False
     for voice, phrases in PHRASES.items():
         x = array.array("h")
         for p in phrases:
-            x += say(voice, p, f"{out}/phrase.wav") + array.array("h", [0] * int(0.8 * RATE))
+            x += say(voice, p, f"{out}/phrase.wav")
         x += array.array("h", [0] * 10 * RATE)
         clip = f"{out}/{voice}.wav"
         with wave.open(clip, "wb") as w:
@@ -56,7 +54,7 @@ def main():
             w.writeframes(x.tobytes())
         for run in range(RUNS):
             r = subprocess.run(
-                [binary, "record", "--input", clip, "--no-clipboard", "--no-kws", "--language", "en", "--join"],
+                [binary, "record", "--input", clip, "--no-clipboard", "--no-kws", "--language", "en", "--model", MODEL, "--join"],
                 capture_output=True, timeout=600,
             )
             lines = [l for l in re.split(r"\r\x1b\[2K|\n", r.stderr.decode("utf8", "replace")) if l.startswith(("seg: ", "join: "))]
