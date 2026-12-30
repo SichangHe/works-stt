@@ -87,6 +87,9 @@ final class JoinedSegmentsTests: XCTestCase {
         XCTAssertFalse(hearingsAgree("One two three four five six seven eight.", "One two three four five."))
         XCTAssertFalse(hearingsAgree("One two three.", "One two three and again one two three."))
         XCTAssertFalse(hearingsAgree("", "Thank you."))
+        let said = (0..<20).map { "w\($0)" }
+        XCTAssertFalse(hearingsAgree(said.joined(separator: " "), said[..<15].joined(separator: " ")))
+        XCTAssertTrue(hearingsAgree("Um, " + said.joined(separator: " "), said.joined(separator: " ")))
     }
 
     /// Hears a word for each second of sound, numbered by its loudness, and ends each recording with a full stop.

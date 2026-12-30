@@ -66,9 +66,12 @@ func splicedText(_ before: String, _ after: String, shared: Int) -> String? {
     return String(old.text[..<old.starts[meeting.old]] + new.text[new.starts[meeting.new]...])
 }
 
-/// Whether two hearings of the same speech agree in three quarters of the words of the longer one. The clients ask the same.
+/// Whether two hearings of the same speech agree in three quarters of the words of the longer one, and in their number
+/// but for a filler or two: a hearing that skipped a phrase must not replace one that has it.
 func hearingsAgree(_ one: String, _ other: String) -> Bool {
     let a = HeardWords(one).bare, b = HeardWords(other).bare
+    let longer = max(a.count, b.count)
+    guard abs(a.count - b.count) <= max(2, longer / 10) else { return false }
     var line = [Int](repeating: 0, count: b.count + 1)
     for word in a {
         var corner = 0
@@ -78,5 +81,5 @@ func hearingsAgree(_ one: String, _ other: String) -> Bool {
             corner = above
         }
     }
-    return line[b.count] * 4 >= max(a.count, b.count) * 3
+    return line[b.count] * 4 >= longer * 3
 }
