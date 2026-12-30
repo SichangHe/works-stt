@@ -73,7 +73,7 @@ def main():
             heard = words(text)
             missing = len([w for w in set(said) if heard.count(w) < said.count(w)])
             extra = len([w for w in set(heard) if heard.count(w) > said.count(w)])
-            left = sum(1 for p in phrases[first:last] if re.search(re.escape(p.split()[-1]) + r"[.?!]", text, re.I))
+            left = sum(1 for p in phrases[first + 1 : last + 1] if re.search(r"[.?!]\s+" + re.escape(" ".join(p.split()[:2])), text, re.I))
             print(f"   last join {first}-{last}: words missing {missing}, extra {extra}; stops left at {left} of {last - first} cuts")
             grew = any(b - a >= 2 for a, b, _ in joins)
             if not grew or missing + extra > len(said) // 10:
