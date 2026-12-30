@@ -10,7 +10,7 @@ public struct SpeechSegment: Sendable, Equatable {
     public var endSeconds: Double { Double(endSample) / 16_000 }
 }
 
-/// Neighbouring segments heard again as one recording.
+/// Neighbouring segments heard again as one recording, or as several that overlap by a segment.
 public struct JoinedSegments: Sendable, Equatable {
     public let first: Int
     public let last: Int
@@ -93,7 +93,9 @@ public final class Qwen3Session: @unchecked Sendable {
     private var joining = false
     private var total = 0
     /// The newest segments as one recording, as many as fit in `maxJoined`; kept only for `onJoined`.
-    private var joined: (first: Int, audio: [Float])?
+    private var joined: [(index: Int, audio: [Float])] = []
+    /// The newest text sent to `onJoined`; the next join goes on from it.
+    private var joinedText: JoinedSegments?
     /// `joined` when it has two segments or more and was not heard yet.
     private var waitingJoin: (first: Int, last: Int, audio: [Float])?
     /// Samples above the noise since the last segment.
@@ -243,7 +245,7 @@ public final class Qwen3Session: @unchecked Sendable {
         if pending.count >= Self.rate / 4, hasSound { commit(upTo: pending.count) }
         partialTask?.cancel()
         partialTask = nil
-        (heard, heardText, hearings, waitingJoin, joined) = (nil, nil, 0, nil, nil)
+        (heard, heardText, hearings, waitingJoin, joined) = (nil, nil, 0, nil, [])
         pending = newest
         pendingStart = total - newest.count
         standingBy = true
@@ -545,12 +547,9 @@ public final class Qwen3Session: @unchecked Sendable {
 
     private func extendJoined(with audio: [Float], index: Int) {
         guard onJoined != nil else { return }
-        if let before = joined, before.audio.count + audio.count <= Self.maxJoined {
-            joined = (before.first, before.audio + audio)
-            waitingJoin = (before.first, index, before.audio + audio)
-        } else {
-            joined = (index, audio)
-        }
+        joined.append((index, audio))
+        while joined.reduce(0, { $0 + $1.audio.count }) > Self.maxJoined, joined.count > 1 { joined.removeFirst() }
+        if joined.count > 1 { waitingJoin = (joined[0].index, index, joined.flatMap(\.audio)) }
     }
 
     /// The model ends every segment with a full stop, also where the speaker only paused to think: at 17 of 18 such
@@ -569,10 +568,26 @@ public final class Qwen3Session: @unchecked Sendable {
             defer { self?.joinEnded() }
             guard let text = try? await engine.value.transcribeInTurns(
                     join.audio, language: language, wanted: wanted),
-                !text.isEmpty, wanted()
+                !text.isEmpty, wanted(), let joined = self?.goOn(with: JoinedSegments(first: join.first, last: join.last, text: text))
             else { return }
-            onJoined(JoinedSegments(first: join.first, last: join.last, text: text))
+            onJoined(joined)
         }
+    }
+
+    /// `join` behind the text joined before, when they share segments. Nil when the two texts do not meet; the next
+    /// join then starts anew.
+    private func goOn(with join: JoinedSegments) -> JoinedSegments? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let before = joinedText, before.first < join.first, before.last >= join.first else {
+            joinedText = join
+            return join
+        }
+        let shared = (join.first...before.last).compactMap { finished[$0] }.joined(separator: " ")
+        joinedText = splicedText(before.text, join.text, shared: shared).map {
+            JoinedSegments(first: before.first, last: join.last, text: $0)
+        }
+        return joinedText
     }
 
     private func joinEnded() {

@@ -63,6 +63,59 @@ final class JoinedSegmentsTests: XCTestCase {
         }
     }
 
+    func testOverlappingTextsMeetAtSharedWords() {
+        XCTAssertEqual(
+            splicedText("We need a way. To spawn a local. Task on another worker.", "Task on another worker and that is the problem.", shared: "Task on another worker."),
+            "We need a way. To spawn a local. Task on another worker and that is the problem.")
+        // Heard with other words at the edges and another count.
+        XCTAssertEqual(
+            splicedText("One two, three four five six seven eight.", "Or five six seven ate nine ten.", shared: "Four five six seven eight."),
+            "One two, three four five six seven ate nine ten.")
+        // The same words elsewhere are not the meeting point.
+        XCTAssertEqual(
+            splicedText("a b c x y z a b c d e.", "A b c d e f a b c.", shared: "a b c d e."), "a b c x y z a b c d e f a b c.")
+        XCTAssertNil(splicedText("One two three.", "Other words here.", shared: "Two three."))
+        XCTAssertNil(splicedText("One two. Three.", "Three four.", shared: "Three."))
+        XCTAssertNil(splicedText("", "Three four.", shared: ""))
+    }
+
+    /// Hears a word for each second of sound, numbered by its loudness, and ends each recording with a full stop.
+    private struct Speaker: Qwen3Engine {
+        func transcribe(_ samples: [Float], language: String?) async throws -> String {
+            stride(from: 0, to: samples.count - 8_000, by: 16_000).compactMap { start in
+                let peak = samples[start..<(start + 8_000)].map(abs).max()!
+                return peak < 0.05 ? nil : "w\(Int((peak * 200).rounded()))"
+            }.joined(separator: " ") + "."
+        }
+        func transcribe(_ samples: [Float], language: String?, unlessStaleAt deadline: Date?) async throws -> String? {
+            try await transcribe(samples, language: language)
+        }
+        func transcribeInTurns(_ samples: [Float], language: String?, wanted: @Sendable () -> Bool) async throws -> String? {
+            wanted() ? try await transcribe(samples, language: language) : nil
+        }
+    }
+
+    func testEveryCutGoesWhileTheSpeakerTalksOn() async throws {
+        let log = Log()
+        let engine = Task<any Qwen3Engine, Error> { Speaker() }
+        let session = Qwen3Session(engine: engine, language: nil, keepAudio: false, live: true, onSegment: { _ in }, onJoined: { log.add($0) })
+        for sentence in 0..<5 {
+            for second in 0..<9 {
+                let level = second == 8 ? 0 : 0.1 + Float(sentence * 8 + second) * 0.005
+                let sound = (0..<16_000).map { $0 < 15_200 || second < 7 ? level * (($0 / 20) % 2 == 0 ? 1 : -1) : 0 }
+                for start in stride(from: 0, to: sound.count, by: 1_600) { session.append(Array(sound[start..<(start + 1_600)])) }
+            }
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        _ = try await session.finish()
+        let last = try XCTUnwrap(log.all.last)
+        XCTAssertEqual(log.all.map(\.first), Array(repeating: 0, count: log.all.count))
+        XCTAssertGreaterThanOrEqual(last.last, 3)
+        XCTAssertEqual(last.text.filter { $0 == "." }.count, 1, last.text)
+        let words = last.text.dropLast().split(separator: " ")
+        XCTAssertEqual(Set(words).count, words.count, "a word came twice: \(last.text)")
+    }
+
     func testAJoinWaitsForNewSpeech() async throws {
         let silent = try await run(2, joins: true, tail: [Float](repeating: 0, count: 48_000))
         XCTAssertEqual(silent.joined, [])
