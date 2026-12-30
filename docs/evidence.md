@@ -83,6 +83,6 @@ Swinging room noise on GitHub's Mac, 60 s: v0.12.16 ran the model 26 to 31 times
 
 Known mistakes in dictation: a full stop at a pause inside a sentence, and a common word in place of a listed word that sounds the same.
 
-`--join` removes most stops at pauses, but on the M3 the last words came up to 0.37 s later (median). amh.nvim uses it. Not measured: how long live text waits while a join runs.
+`--join` removes most stops at the pauses it hears again, but in live dictation on the M3 only 13 of 49 cuts went (2026-12-29): it joins fixed pairs (0-1, 2-3), so every second cut stays; the last pair is never joined, as a join waits for 1 s of new speech; and the client did not take 5 of 18 joins. In generated clips the last words came up to 0.37 s later (median). amh.nvim uses it. Not measured: how long live text waits while a join runs.
 
 `--model 0.6b` takes 0.35 to 0.6 of the time, with 4.07% instead of 3.33% word errors on read speech; not used.
