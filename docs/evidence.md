@@ -83,6 +83,13 @@ Swinging room noise on GitHub's Mac, 60 s: v0.12.16 ran the model 26 to 31 times
 
 Known mistakes in dictation: a full stop at a pause inside a sentence, and a common word in place of a listed word that sounds the same.
 
-`--join` removes most stops at the pauses it hears again, but in live dictation on the M3 only 13 of 49 cuts went (2026-12-29): it joins fixed pairs (0-1, 2-3), so every second cut stays; the last pair is never joined, as a join waits for 1 s of new speech; and the client did not take 5 of 18 joins. In generated clips the last words came up to 0.37 s later (median). amh.nvim uses it. Not measured: how long live text waits while a join runs.
+`--join`, up to v0.12.19: in live dictation on the M3 only 13 of 49 cuts went (2026-12-29). It joined fixed pairs (0-1, 2-3), so every second cut stayed; the last pair is never joined, as a join waits for 1 s of new speech; the client did not take 5 of 18 joins. In generated clips the last words came up to 0.37 s later (median).
+
+Growing joins (0-1, 0-2, 0-3; after v0.12.19), `scripts/e2e-join`, generated speech, 2026-12-30: small model on GitHub's Mac 4 of 12 joined cuts kept a stop, large model on the M3 2 of 12, no words lost; the cut before the last segment always stays. Joining also put a stop where a single piece had a comma, at 2 places. Not measured yet: real dictation.
+- Every window of up to 20 s (in live takes two segments) is heard again and spliced to the text before: `SplicedText.swift` aligns the whole shared part. Meeting at three equal words instead lost words in repeated phrases.
+- Sent as 0-2, not as 1-2: a text that starts at segment 1 begins with a capital in the middle of a sentence.
+- A hearing that skipped a phrase is refused in wstt, because in a long join the client's check (three quarters of the words agree) no longer notices it.
+- A chain ends at a spotted word and at a silent segment; else it runs into the next message and the client refuses all of it.
+- Left: neighbours over 20 s together, a shared segment of one word, and rarely one copy lost of a phrase said 3 times or more at a cut.
 
 `--model 0.6b` takes 0.35 to 0.6 of the time, with 4.07% instead of 3.33% word errors on read speech; not used.
