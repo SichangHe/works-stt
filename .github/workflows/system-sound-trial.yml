@@ -1,0 +1,17 @@
+name: system-sound-trial
+on:
+  push:
+    branches: [system-sound-trial]
+permissions:
+  contents: read
+jobs:
+  trial:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - run: trial/run

@@ -1,0 +1,26 @@
+#!/bin/bash
+# Runs the trial with sound playing: as the Mac is, then with the permission for system sound written into its database.
+set -u
+sw_vers -productVersion
+sed 's/NSMicrophoneUsageDescription/NSAudioCaptureUsageDescription/' Resources/Info.plist > /tmp/Info.plist
+swiftc -swift-version 5 trial/tap.swift -o /tmp/tap -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker /tmp/Info.plist || exit 1
+codesign --force --sign - --identifier io.github.sichanghe.wstt /tmp/tap
+brew install --quiet blackhole-2ch switchaudio-osx >/tmp/brew.txt 2>&1 || { tail /tmp/brew.txt; exit 1; }
+sudo killall coreaudiod; sleep 3
+SwitchAudioSource -t output -s 'BlackHole 2ch'
+try() {
+    echo "== $1"
+    say "The quick brown fox jumps over the lazy dog, again and again, while the program listens to it." & local voice=$!
+    perl -e 'alarm 30; exec @ARGV' /tmp/tap; echo "exit $?"
+    wait $voice
+}
+user="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
+rows() { sqlite3 "$user" "select service,client,client_type,auth_value from access where service in ('kTCCServiceMicrophone','kTCCServiceAudioCapture')"; }
+rows
+try "as it is"
+rows
+columns=$(sqlite3 "$user" "select group_concat(name) from pragma_table_info('access') where name<>'service'")
+sqlite3 "$user" "insert or replace into access(service,$columns) select 'kTCCServiceAudioCapture',$columns from access where service='kTCCServiceMicrophone'"
+killall tccd; sleep 2
+rows
+try "with permission"
