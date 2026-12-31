@@ -93,13 +93,14 @@ public final class MicrophoneCapture: @unchecked Sendable {
     private static let bufferedFrames = 64
     private static let tick = 0.5
     private static let giveUpSeconds = 60.0
+    private static let waitReportSeconds = 2.0
     private let buffers = BoundedAsyncStream<AVAudioPCMBuffer>(
         capacity: bufferedFrames,
         overflowError: RecorderError.captureOverrun
     )
     private let wantsVoiceProcessing: Bool
     private let deviceName: String?
-    private let onDevice: @Sendable (String) -> Void
+    private let onDevice: @Sendable (String?) -> Void
 
     /// Fills the time without sound data, also while macOS blocks `queue`: the takes' clock, their silence rules and the
     /// reader of their lines depend on samples that go on.
@@ -149,13 +150,15 @@ public final class MicrophoneCapture: @unchecked Sendable {
     private var gapFrom: Double?
     /// When sound data last came, whatever was opened since. Guarded by `heardLock`.
     private var lastData = MicrophoneCapture.now
+    /// When `onDevice` was last told that no sound comes. Guarded by `heardLock`.
+    private var lastWaitReport = 0.0
 
     /// `WSTT_NO_AEC=1` turns echo cancellation off even where it is asked for.
     public static var echoCancellationAllowed: Bool { ProcessInfo.processInfo.environment["WSTT_NO_AEC"] == nil }
 
     /// `deviceName`: record from this device while it is connected, else from the default input.
-    /// `onDevice` gets the device's name at the start and after each change.
-    public init(echoCancellation: Bool, deviceName: String? = nil, onDevice: @escaping @Sendable (String) -> Void = { _ in }) {
+    /// `onDevice` gets the device's name at the start and after each change, and nil every 2 to 3 s while no sound comes.
+    public init(echoCancellation: Bool, deviceName: String? = nil, onDevice: @escaping @Sendable (String?) -> Void = { _ in }) {
         wantsVoiceProcessing = echoCancellation && Self.echoCancellationAllowed
         useVoiceProcessing = wantsVoiceProcessing
         self.deviceName = deviceName
@@ -265,6 +268,10 @@ public final class MicrophoneCapture: @unchecked Sendable {
         guard let from = gapFrom, let silence = Self.silence(seconds: now - from) else { return }
         _ = buffers.yield(silence)
         gapFrom = now
+        if now - lastData > Self.waitReportSeconds, now - lastWaitReport > Self.waitReportSeconds {
+            lastWaitReport = now
+            reports.async { [onDevice] in onDevice(nil) }
+        }
     }
 
     private func close() {

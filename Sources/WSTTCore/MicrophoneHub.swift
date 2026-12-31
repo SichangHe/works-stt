@@ -13,7 +13,7 @@ final class MicrophoneHub: @unchecked Sendable {
     private let lock = NSLock()
     private var capture: MicrophoneCapture?
     private var subscribers: [UUID: BoundedAsyncStream<[Float]>] = [:]
-    private var listeners: [UUID: @Sendable (String) -> Void] = [:]
+    private var listeners: [UUID: @Sendable (String?) -> Void] = [:]
     private var device: String?
 
     var echoCancelled: Bool {
@@ -23,9 +23,9 @@ final class MicrophoneHub: @unchecked Sendable {
     }
 
     /// A take joining a running capture gets that capture's echo-cancellation setting and device.
-    /// `onDevice` gets the name of the device recorded from, at the start and after each change.
+    /// `onDevice` gets the name of the device recorded from, at the start and after each change, and nil every 2 to 3 s while no sound comes.
     func subscribe(
-        echoCancellation: Bool, deviceName: String? = nil, onDevice: (@Sendable (String) -> Void)? = nil
+        echoCancellation: Bool, deviceName: String? = nil, onDevice: (@Sendable (String?) -> Void)? = nil
     ) throws -> (id: UUID, samples: AsyncThrowingStream<[Float], Error>) {
         lock.lock()
         defer { lock.unlock() }
@@ -65,11 +65,11 @@ final class MicrophoneHub: @unchecked Sendable {
         }
     }
 
-    private func report(_ name: String) {
+    private func report(_ name: String?) {
         lock.lock()
         defer { lock.unlock() }
         guard capture != nil, name != device else { return }   // opened again, but the same microphone
-        device = name
+        if let name { device = name }
         for listener in listeners.values { listener(name) }
     }
 

@@ -86,9 +86,9 @@ public final class DictationTake: @unchecked Sendable {
         var fileBuffers: AsyncThrowingStream<AVAudioPCMBuffer, Error>?
         switch input {
         case .microphone(let echoCancellation, let device):
-            var onDevice: (@Sendable (String) -> Void)?
+            var onDevice: (@Sendable (String?) -> Void)?
             if reportsDevice, let onMode {
-                onDevice = { [session] name in onMode("mic: \(name)", Double(session.samplesReceived) / 16_000) }
+                onDevice = { [session] name in onMode(name.map { "mic: \($0)" } ?? "mic-wait:", Double(session.samplesReceived) / 16_000) }
             }
             let subscription = try MicrophoneHub.shared.subscribe(
                 echoCancellation: echoCancellation, deviceName: device, onDevice: onDevice)
