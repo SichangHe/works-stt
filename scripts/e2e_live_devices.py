@@ -13,11 +13,11 @@ def heard(t,d,text,word,n=3):
         if t.wait(word,since,time.time()-since+15) is not None: return True
     return False
 class Take:
-    def __init__(s,*args,aec,w=W):
+    def __init__(s,*args,aec,w=W,kws=False):
         s.W=w
         env=dict(os.environ); env.pop('WSTT_NO_AEC',None)
         if not aec: env['WSTT_NO_AEC']='1'
-        s.p=subprocess.Popen([s.W,'record','--no-clipboard','--language','en','--no-kws',*args],stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=env)
+        s.p=subprocess.Popen([s.W,'record','--no-clipboard','--language','en',*([] if kws else ['--no-kws']),*args],stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=env)
         s.out=[]; s.t0=time.time(); threading.Thread(target=s.read,daemon=True).start()
     def read(s):
         buf=b''
@@ -104,20 +104,23 @@ if part=='blocked':   # macOS's sound system answers nobody for 14 s, right afte
     with open(pipe,'rb',buffering=0) as f:
       while d:=f.read(65536): got.append((time.time(),len(d)/32000))
   threading.Thread(target=drain,daemon=True).start()
-  t=Take('--device','default','--audio-to',pipe,aec=False); ck('opened',t.wait('^mic: '+A,time.time(),60) is not None); time.sleep(4)
+  t=Take('--device','default','--audio-to',pipe,aec=False); ck('opened',t.wait('^mic: '+A,time.time(),60) is not None)
+  n=Take('--device','default','--standby','ATTENTION,TORNADO',aec=False,kws=True); ck('second take rests',n.wait('^mode: standby',time.time(),60) is not None); time.sleep(4)   # as Neovim runs it: 10 s without a line and it starts wstt again
   pid=sh('pgrep','-x','coreaudiod').split()[0]; default(B); t0=time.time(); sh('sudo','kill','-STOP',pid)
   try: time.sleep(14)
   finally: sh('sudo','kill','-CONT',pid)
   back=t.wait('^mic: '+B,t0,60); time.sleep(3); t1=time.time()
   times=[t0]+[x for x,_ in got if t0<=x<=t1]+[t1]; gap=max(b-a for a,b in zip(times,times[1:])); sound=sum(n for x,n in got if t0<=x<=t1)
   ck('sound goes on',gap<3,f'longest pause {gap:.1f} s'); ck('clock stays right',abs(sound-(t1-t0))<2,f'{sound:.1f} s of sound in {t1-t0:.1f} s')
+  lines=[t0]+[x for x,_ in list(n.out) if t0<=x<=t1]+[t1]; quiet=max(b-a for a,b in zip(lines,lines[1:])); ck('lines go on',quiet<5,f'longest pause {quiet:.1f} s')
   ck('new microphone opened',back is not None,back); ck('heard after it',heard(t,B,'The second microphone hears the purple elephant.',"elephant"))
   sh('sudo','kill','-STOP',pid); t0=time.time()   # for good: the take ends by itself, with its text
   try: t.p.wait(100)
   except subprocess.TimeoutExpired: pass
   finally: sh('sudo','kill','-CONT',pid)
   took=time.time()-t0; ck('ends by itself',t.p.poll() is not None and took>50,f'{took:.0f} s')
-  if t.p.poll() is None: t.p.kill()
+  for x in (t,n):
+    if x.p.poll() is None: x.p.kill()
   ck('keeps its text','elephant' in t.p.stdout.read().decode().lower()); finish()
 if part=='named':
   quit()
