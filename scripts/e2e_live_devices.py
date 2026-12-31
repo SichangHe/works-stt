@@ -98,6 +98,21 @@ if part=='stuck':   # echo cancellation blocks from the fifth opening on: the ta
   ck('take ends by itself with its text','bicycle' in f.lower(),(round(time.time()-n,1),t.p.returncode,f[:100])); time.sleep(3); ck('server made room',not sh('pgrep','-f','wstt serve').split(),pid)
   quit(True); default(A); t=Take('--device','default',aec=True); ck('a fresh server records again',t.wait('^mic: '+A,time.time(),40) is not None); ck('heard again',heard(t,A,'After the crash we still hear the orange tractor.','tractor')); t.stop()
   finish()
+if part=='blocked':   # macOS's sound system answers nobody for 14 s, right after a switch: the take's sound goes on as silence
+  quit(); default(A); pipe='/tmp/blocked.pipe'; os.path.exists(pipe) or os.mkfifo(pipe); got=[]
+  def drain():
+    with open(pipe,'rb',buffering=0) as f:
+      while d:=f.read(65536): got.append((time.time(),len(d)/32000))
+  threading.Thread(target=drain,daemon=True).start()
+  t=Take('--device','default','--audio-to',pipe,aec=False); ck('opened',t.wait('^mic: '+A,time.time(),60) is not None); time.sleep(4)
+  pid=sh('pgrep','-x','coreaudiod').split()[0]; default(B); t0=time.time(); sh('sudo','kill','-STOP',pid)
+  try: time.sleep(14)
+  finally: sh('sudo','kill','-CONT',pid)
+  back=t.wait('^mic: '+B,t0,60); time.sleep(3); t1=time.time()
+  times=[t0]+[x for x,_ in got if t0<=x<=t1]+[t1]; gap=max(b-a for a,b in zip(times,times[1:])); sound=sum(n for x,n in got if t0<=x<=t1)
+  ck('sound goes on',gap<3,f'longest pause {gap:.1f} s'); ck('clock stays right',abs(sound-(t1-t0))<2,f'{sound:.1f} s of sound in {t1-t0:.1f} s')
+  ck('new microphone opened',back is not None,back); ck('heard after it',heard(t,B,'The second microphone hears the purple elephant.','elephant'))
+  t.stop(); finish()
 if part=='named':
   quit()
   for k in range(8):

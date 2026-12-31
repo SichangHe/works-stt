@@ -53,6 +53,7 @@ jobs:
           - {name: standby, script: scripts/e2e-live standby}
           - {name: no-model, script: scripts/e2e-live no-model}
           - {name: quit, script: scripts/e2e-live quit}
+          - {name: blocked, script: scripts/e2e-live blocked}
           - {name: stuck, script: scripts/e2e-live stuck}
           - {name: loopoff, script: scripts/e2e-live loopoff}
           - {name: loopon, script: scripts/e2e-live loopon}

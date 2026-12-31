@@ -63,6 +63,7 @@ public final class MicrophoneCapture: @unchecked Sendable {
         var format: AVAudioFormat?
         var used: AudioDeviceID = 0
         var echoCancelled = false
+        var name = "unknown device", usedName: String?
         var vpTime = "", startTime = ""
 
         var isDropped: Bool {
@@ -100,7 +101,12 @@ public final class MicrophoneCapture: @unchecked Sendable {
     private let deviceName: String?
     private let onDevice: @Sendable (String) -> Void
 
-    // Everything below belongs to `queue`, except `heard`, which the audio thread writes under its lock.
+    /// Fills the time without sound data, also while macOS blocks `queue`: the takes' clock, their silence rules and the
+    /// reader of their lines depend on samples that go on.
+    private let filling = DispatchQueue(label: "wstt.microphone.silence", qos: .userInitiated)
+    private var filler: DispatchSourceTimer?
+
+    // Everything below belongs to `queue`, except what `heardLock` guards.
     private let queue = DispatchQueue(label: "wstt.microphone", qos: .userInitiated)
     // The hub calls `stop` with its lock held and takes that lock in `onDevice`, so `onDevice` never runs on `queue`.
     private let reports = DispatchQueue(label: "wstt.microphone.reports")
@@ -124,7 +130,6 @@ public final class MicrophoneCapture: @unchecked Sendable {
     private var watch = DeadCaptureWatch()
     private var failingSince: Double?
     private var nextTry = 0.0
-    private var gapFrom: Double?
     /// Openings with echo cancellation, one after the other, that macOS did not finish.
     private var stuckInARow = 0
 
@@ -135,9 +140,11 @@ public final class MicrophoneCapture: @unchecked Sendable {
     /// engine with echo cancellation opens in this process any more; only a new process helps.
     static var audioIsStuck: Bool { stuckLock.withLock { stuckForGood } }
 
-    private struct Heard { var echoCancelled = false; var last = 0.0; var sound = false; var any = false; var patience = 4.0; var gapFrom: Double? }
+    private struct Heard { var echoCancelled = false; var last = 0.0; var sound = false; var any = false; var patience = 4.0 }
     private let heardLock = NSLock()
     private var heard = Heard()
+    /// Since when sound data is missing and no silence was sent for it. Guarded by `heardLock`.
+    private var gapFrom: Double?
 
     /// `WSTT_NO_AEC=1` turns echo cancellation off even where it is asked for.
     public static var echoCancellationAllowed: Bool { ProcessInfo.processInfo.environment["WSTT_NO_AEC"] == nil }
@@ -188,6 +195,11 @@ public final class MicrophoneCapture: @unchecked Sendable {
             timer.setEventHandler { [weak self] in self?.check() }
             timer.resume()
             self.timer = timer
+            let filler = DispatchSource.makeTimerSource(queue: filling)
+            filler.schedule(deadline: .now() + Self.tick, repeating: Self.tick)
+            filler.setEventHandler { [weak self] in self?.fillGap() }
+            filler.resume()
+            self.filler = filler
         }
         return buffers.stream
     }
@@ -202,6 +214,8 @@ public final class MicrophoneCapture: @unchecked Sendable {
         stopped = true
         timer?.cancel()
         timer = nil
+        filler?.cancel()
+        filler = nil
         close()
         buffers.finish()
         if !retired.isEmpty { freeWhenCalm() }
@@ -209,12 +223,37 @@ public final class MicrophoneCapture: @unchecked Sendable {
 
     private func freeWhenCalm() {
         queue.asyncAfter(deadline: .now() + 1) { [self] in
-            if InputDevice.wanted(named: deviceName) != opened {   // nobody else looks after the take
-                opened = InputDevice.wanted(named: deviceName)
+            guard let devices = try? askDevices() else { return freeWhenCalm() }
+            if devices.wanted != opened {   // nobody else looks after the take
+                opened = devices.wanted
                 Self.changes.note(now: Self.now)
             }
-            if Self.changes.calm(now: Self.now, defaultDevice: InputDevice.systemDefault()) { retired = [] } else { freeWhenCalm() }
+            if Self.changes.calm(now: Self.now, defaultDevice: devices.standard) { retired = [] } else { freeWhenCalm() }
         }
+    }
+
+    /// The device to record from and the system's default one. Core Audio does not answer while macOS's sound system is
+    /// blocked, so this waits at most 2 s, and that counts as a device change.
+    private func askDevices() throws -> (wanted: AudioDeviceID?, wantedName: String?, standard: AudioDeviceID?) {
+        do {
+            return try Self.limited("asking for the input device", seconds: 2) { [deviceName] in
+                let wanted = InputDevice.wanted(named: deviceName)
+                return (wanted, wanted.flatMap { InputDevice.name(of: $0) }, InputDevice.systemDefault())
+            }
+        } catch {
+            Self.changes.note(now: Self.now)
+            throw error
+        }
+    }
+
+    private func fillGap() {
+        heardLock.lock()
+        defer { heardLock.unlock() }
+        let now = Self.now
+        if gapFrom == nil, now - heard.last > heard.patience { gapFrom = heard.last }
+        guard let from = gapFrom, let silence = Self.silence(seconds: now - from) else { return }
+        _ = buffers.yield(silence)
+        gapFrom = now
     }
 
     private func close() {
@@ -223,7 +262,8 @@ public final class MicrophoneCapture: @unchecked Sendable {
         guard let opening else { return }
         self.opening = nil
         opening.isDropped = true
-        let recent = !Self.changes.calm(now: Self.now, defaultDevice: InputDevice.systemDefault())
+        let devices = try? askDevices()
+        let recent = devices.map { !Self.changes.calm(now: Self.now, defaultDevice: $0.standard) } ?? true
         do {
             try Self.limited("closing the microphone", seconds: 3) { Self.shut(opening, uninitialize: recent) }
             if recent, let engine = opening.engine { retired.append(engine) }
@@ -257,22 +297,26 @@ public final class MicrophoneCapture: @unchecked Sendable {
     }
 
     private func check() {
-        guard !stopped else { return }
+        guard !stopped, engine != nil || Self.now >= nextTry else { return }
+        let devices: (wanted: AudioDeviceID?, wantedName: String?, standard: AudioDeviceID?)
+        do { devices = try askDevices() } catch {
+            Self.log(error.localizedDescription)
+            heardLock.lock()
+            let silentSince = heard.last
+            heardLock.unlock()
+            // An engine that still delivers sound may go on.
+            if Self.now - silentSince > Self.giveUpSeconds { giveUp() }
+            return
+        }
         let now = Self.now
         // Asked at every tick: the default can change and come back, and a take with a named device does not look at it.
-        let calm = Self.changes.calm(now: now, defaultDevice: InputDevice.systemDefault())
+        let calm = Self.changes.calm(now: now, defaultDevice: devices.standard)
         if retired.count > 6, calm {
             Self.timed("freeing closed engines") { retired = [] }
         }
-        guard engine != nil else {
-            // The takes' clock and their silence rules run on samples, so the time without a device is silence.
-            if let from = gapFrom, let silence = Self.silence(seconds: now - from) { _ = buffers.yield(silence) }
-            gapFrom = now
-            if now >= nextTry { reopen(nil) }
-            return
-        }
-        if let target = Self.timed("asking for the input device", { InputDevice.wanted(named: deviceName) }), target != opened {
-            return reopen("the input device is now \(InputDevice.name(of: target) ?? "unknown")")
+        guard engine != nil else { return reopen(nil) }
+        if let target = devices.wanted, target != opened {
+            return reopen("the input device is now \(devices.wantedName ?? "unknown")")
         }
         heardLock.lock()
         let last = heard.last, patience = heard.patience, zeros = heard.any && !heard.sound
@@ -297,7 +341,7 @@ public final class MicrophoneCapture: @unchecked Sendable {
         if sameFormat, restarts < 3 {
             restarts += 1
             heardLock.lock()
-            if heard.gapFrom == nil { heard.gapFrom = heard.last }
+            if gapFrom == nil { gapFrom = heard.last }
             heard.last = Self.now
             heard.patience = 1.5   // started again, some devices deliver nothing
             heardLock.unlock()
@@ -318,28 +362,28 @@ public final class MicrophoneCapture: @unchecked Sendable {
         }
         if engine != nil {
             heardLock.lock()
-            gapFrom = heard.gapFrom ?? heard.last   // no data yet since the last opening: the gap began before it
+            if gapFrom == nil { gapFrom = heard.last }   // else no data yet since the last opening: the gap began before it
             heardLock.unlock()
         }
         Self.timed("closing the microphone") { close() }   // its limit is 3 s
         do {
             try open()
             failingSince = nil
-            stuckInARow = 0
         } catch {
             close()
             let now = Self.now
             let since = failingSince ?? now
             failingSince = since
             Self.log("could not open the microphone: \(error.localizedDescription)")
-            stuckInARow = error is Stuck && useVoiceProcessing ? stuckInARow + 1 : 0
             if stuckInARow >= 2 { Self.stuckLock.withLock { Self.stuckForGood = true } }
-            if now - since > Self.giveUpSeconds || stuckInARow >= 2 {
-                Self.log("giving up; the take ends with the audio captured so far")
-                end()
-            }
+            if now - since > Self.giveUpSeconds || stuckInARow >= 2 { giveUp() }
             nextTry = now + min(5, max(0.1, now - since))
         }
+    }
+
+    private func giveUp() {
+        Self.log("giving up; the take ends with the audio captured so far")
+        end()
     }
 
     private static func silence(seconds: Double) -> AVAudioPCMBuffer? {
@@ -372,7 +416,7 @@ public final class MicrophoneCapture: @unchecked Sendable {
     /// Opens the wanted device. With voice processing, a failure tries once more without it, but a device that only changed
     /// its format just now (`noInput`) gets a second try with it first: without it the Mac's own voice would be transcribed.
     private func open() throws {
-        guard let target = InputDevice.wanted(named: deviceName) else { throw RecorderError.noInput("this Mac has no input device") }
+        guard let target = try askDevices().wanted else { throw RecorderError.noInput("this Mac has no input device") }
         if target != opened {
             useVoiceProcessing = wantsVoiceProcessing
             watch = DeadCaptureWatch()
@@ -394,13 +438,15 @@ public final class MicrophoneCapture: @unchecked Sendable {
 
     private func attempt(_ target: AudioDeviceID) throws {
         let t0 = Date()
-        let opening = Opening(), voiceProcessing = useVoiceProcessing, gap = gapFrom
+        let opening = Opening(), voiceProcessing = useVoiceProcessing
         do {
             try Self.limited(
                 "opening the microphone", seconds: voiceProcessing ? 8 : 4, late: { [self] in retireLate(opening) }
-            ) { [self] in try build(opening, target: target, voiceProcessing: voiceProcessing, gapFrom: gap) }
+            ) { [self] in try build(opening, target: target, voiceProcessing: voiceProcessing) }
             self.opening = opening
+            stuckInARow = 0
         } catch {
+            stuckInARow = error is Stuck && voiceProcessing ? stuckInARow + 1 : 0
             // Devices are changing: `close`, which follows, must keep this engine, as freeing it now can crash.
             Self.changes.note(now: Self.now)
             if error is Stuck { opening.isDropped = true } else { self.opening = opening }
@@ -415,10 +461,9 @@ public final class MicrophoneCapture: @unchecked Sendable {
             guard let self else { return }
             queue.async { [weak self] in self?.settingsChanged(id) }
         }
-        let used = opening.used
-        let name = InputDevice.name(of: target) ?? "unknown device"
+        let name = opening.name
         // Voice processing and AVAudioEngine may record through a private device that wraps the real one.
-        let through = used == target ? "" : " (through \(InputDevice.name(of: used) ?? "device \(used)"))"
+        let through = opening.used == target ? "" : " (through \(opening.usedName ?? "device \(opening.used)"))"
         Self.log(
             "\(name)\(through), \(Int(format.sampleRate)) Hz, \(format.channelCount) channel(s), echo cancellation "
                 + "\(opening.echoCancelled ? "on" : "off"); setup \(Self.ms(t0)) (voice processing \(opening.vpTime), engine start \(opening.startTime))")
@@ -428,7 +473,7 @@ public final class MicrophoneCapture: @unchecked Sendable {
     private static func ms(_ since: Date) -> String { String(format: "%.0f ms", Date().timeIntervalSince(since) * 1000) }
 
     /// The part of `attempt` that macOS may block; runs on its own thread and touches nothing that belongs to `queue`.
-    private func build(_ opening: Opening, target: AudioDeviceID, voiceProcessing: Bool, gapFrom: Double?) throws {
+    private func build(_ opening: Opening, target: AudioDeviceID, voiceProcessing: Bool) throws {
         let engine = AVAudioEngine()
         opening.engine = engine
         let input = engine.inputNode
@@ -458,25 +503,27 @@ public final class MicrophoneCapture: @unchecked Sendable {
         let tap: AVAudioNodeTapBlock = { [weak self, weak opening] buffer, _ in
             guard let self, opening?.isDropped == false, let copy = buffer.detachedFirstChannel() else { return }
             // The time without a microphone becomes silence, so the take's clock stays right and no two words run together.
-            if let gap = noteSound(copy), let silence = Self.silence(seconds: gap) { _ = buffers.yield(silence) }
+            noteSound(copy)
             // When full, the stream has ended with captureOverrun; the hub then ends the takes, which keep their audio so far.
             if buffers.yield(copy) == .dropped { Self.log("the capture queue is full; ending the capture") }
         }
         try catchingExceptions { input.installTap(onBus: 0, bufferSize: 4096, format: format, block: tap) }
         let tStart = Date()
         heardLock.lock()
-        if !opening.isDropped { heard = Heard(echoCancelled: voiceProcessing, last: Self.now, gapFrom: gapFrom) }
+        if !opening.isDropped { heard = Heard(echoCancelled: voiceProcessing, last: Self.now) }
         heardLock.unlock()
         try catchingExceptions { engine.prepare() }
         try catchingExceptions { try engine.start() }
         opening.format = format
         opening.used = input.auAudioUnit.deviceID
+        opening.name = InputDevice.name(of: target) ?? opening.name
+        opening.usedName = InputDevice.name(of: opening.used)
         opening.echoCancelled = input.isVoiceProcessingEnabled
         opening.startTime = Self.ms(tStart)
     }
 
-    /// The seconds without sound data before `buffer`, once after each reopening.
-    private func noteSound(_ buffer: AVAudioPCMBuffer) -> Double? {
+    /// Notes that `buffer` came and sends the silence still missing before it.
+    private func noteSound(_ buffer: AVAudioPCMBuffer) {
         var sound = false
         if let samples = buffer.floatChannelData?[0] {
             for index in 0..<Int(buffer.frameLength) where samples[index] != 0 { sound = true; break }
@@ -487,9 +534,11 @@ public final class MicrophoneCapture: @unchecked Sendable {
         heard.any = true
         heard.patience = 2
         heard.sound = heard.sound || sound
-        guard let from = heard.gapFrom else { return nil }
-        heard.gapFrom = nil
-        return heard.last - from - Double(buffer.frameLength) / buffer.format.sampleRate
+        guard let from = gapFrom else { return }
+        gapFrom = nil
+        if let silence = Self.silence(seconds: heard.last - from - Double(buffer.frameLength) / buffer.format.sampleRate) {
+            _ = buffers.yield(silence)
+        }
     }
 }
 

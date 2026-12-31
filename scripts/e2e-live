@@ -1,7 +1,7 @@
 #!/bin/sh
 # Live-take tests with virtual microphones. Installs software and restarts the sound system: only for GitHub's Macs.
 # usage: scripts/e2e-live PART OUT_DIR BINARY
-# PART: stuck | loopoff | loopon | named | aecoff | aecon | names   the input device changes, or blocks (e2e_live_devices.py)
+# PART: blocked | stuck | loopoff | loopon | named | aecoff | aecon | names   the input device changes, or blocks (e2e_live_devices.py)
 #       standby   record --standby (e2e_live_standby.py)
 #       no-model  record --no-model (e2e_live_no_model.py)
 #       quit      quitting while the model loads or decodes (e2e_live_quit.py)
@@ -14,7 +14,7 @@ out=$(cd "$2" && pwd)
 bin=$(cd "$(dirname "$3")" && pwd)/$(basename "$3")
 export WSTT_BACKEND=mlx OUT="$out" PART="$part"
 case $part in
-stuck | loopoff | loopon | named | aecoff | aecon | names) script=devices ;;
+blocked | stuck | loopoff | loopon | named | aecoff | aecon | names) script=devices ;;
 standby) script=standby; export WSTT_TRACE=1 ;;
 no-model) script=no_model ;;
 quit) script=quit ;;
