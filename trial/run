@@ -15,17 +15,16 @@ try() {
     /tmp/tap & local tap=$!
     sleep 8
     if kill -0 $tap 2>/dev/null; then
-        echo "hangs in:"; sample $tap 1 2>/dev/null | grep -E '^ +[+!:| ]*[0-9]+ .*\(in ' | head -25
+        echo "hangs in:"; sample $tap 1 2>/dev/null | grep -E '^ +[+!:| ]*[0-9]+ .*\(in ' | head -8
         kill -9 $tap
     fi
     wait $tap; echo "exit $?"; kill $voice 2>/dev/null
-    log show --last 12s --style compact --predicate 'subsystem == "com.apple.TCC" and eventMessage contains "AudioCapture"' | cut -c1-420 | head -12
+    log show --last 12s --style compact --info --debug --predicate 'subsystem == "com.apple.TCC"' | grep -E 'AUTHREQ_(ATTRIBUTION|SUBJECT|RESULT|PROMPTING)|AudioCapture' | cut -c1-600 | head -20
 }
 grant() { # client, client type (0 bundle, 1 path)
     columns=$(sqlite3 "$user" "select group_concat(name) from pragma_table_info('access') where name not in ('service','client','client_type','csreq')")
     sqlite3 "$user" "insert or replace into access(service,client,client_type,$columns) select 'kTCCServiceAudioCapture','$1',$2,$columns from access where service='kTCCServiceMicrophone' limit 1"
 }
-try "as it is"
 grant io.github.sichanghe.wstt 0; grant /tmp/tap 1; grant /private/tmp/tap 1; grant /bin/bash 1
 for client in $(sqlite3 "$user" "select client from access where service='kTCCServiceMicrophone' and client_type=1"); do grant "$client" 1; done
 killall tccd; sleep 1
