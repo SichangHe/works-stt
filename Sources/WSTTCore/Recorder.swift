@@ -134,6 +134,8 @@ public final class MicrophoneCapture: @unchecked Sendable {
     private var stuckInARow = 0
 
     private static let stuckLock = NSLock()
+    /// Questions about the devices that macOS has not answered in time. While there is one, no other is asked: each holds a thread.
+    nonisolated(unsafe) private static var unanswered = 0
     nonisolated(unsafe) private static var stuckForGood = false
     nonisolated(unsafe) private static var voiceOpenings = 0
     /// macOS's echo cancellation can block itself for good during a device change (a lock inside AudioDSP, macOS 26). Then no
@@ -145,6 +147,8 @@ public final class MicrophoneCapture: @unchecked Sendable {
     private var heard = Heard()
     /// Since when sound data is missing and no silence was sent for it. Guarded by `heardLock`.
     private var gapFrom: Double?
+    /// When sound data last came, whatever was opened since. Guarded by `heardLock`.
+    private var lastData = MicrophoneCapture.now
 
     /// `WSTT_NO_AEC=1` turns echo cancellation off even where it is asked for.
     public static var echoCancellationAllowed: Bool { ProcessInfo.processInfo.environment["WSTT_NO_AEC"] == nil }
@@ -235,13 +239,20 @@ public final class MicrophoneCapture: @unchecked Sendable {
     /// The device to record from and the system's default one. Core Audio does not answer while macOS's sound system is
     /// blocked, so this waits at most 2 s, and that counts as a device change.
     private func askDevices() throws -> (wanted: AudioDeviceID?, wantedName: String?, standard: AudioDeviceID?) {
+        let step = "asking for the input device", seconds = 2.0
+        guard Self.stuckLock.withLock({ Self.unanswered == 0 }) else {
+            Self.changes.note(now: Self.now)
+            throw Stuck(step: step, seconds: seconds)
+        }
         do {
-            return try Self.limited("asking for the input device", seconds: 2) { [deviceName] in
+            return try Self.limited(step, seconds: seconds, late: { Self.stuckLock.withLock { Self.unanswered -= 1 } }) { [deviceName] in
                 let wanted = InputDevice.wanted(named: deviceName)
                 return (wanted, wanted.flatMap { InputDevice.name(of: $0) }, InputDevice.systemDefault())
             }
         } catch {
+            Self.stuckLock.withLock { Self.unanswered += 1 }   // `late` may have run already; the sum is right either way
             Self.changes.note(now: Self.now)
+            Self.log(error.localizedDescription)
             throw error
         }
     }
@@ -297,17 +308,14 @@ public final class MicrophoneCapture: @unchecked Sendable {
     }
 
     private func check() {
-        guard !stopped, engine != nil || Self.now >= nextTry else { return }
-        let devices: (wanted: AudioDeviceID?, wantedName: String?, standard: AudioDeviceID?)
-        do { devices = try askDevices() } catch {
-            Self.log(error.localizedDescription)
-            heardLock.lock()
-            let silentSince = heard.last
-            heardLock.unlock()
-            // An engine that still delivers sound may go on.
-            if Self.now - silentSince > Self.giveUpSeconds { giveUp() }
-            return
-        }
+        guard !stopped else { return }
+        heardLock.lock()
+        let dataAge = Self.now - lastData
+        heardLock.unlock()
+        // Also when openings succeed, but none delivers.
+        if dataAge > Self.giveUpSeconds { return giveUp() }
+        // Without an answer, an engine that still delivers sound goes on.
+        guard engine != nil || Self.now >= nextTry, let devices = try? askDevices() else { return }
         let now = Self.now
         // Asked at every tick: the default can change and come back, and a take with a named device does not look at it.
         let calm = Self.changes.calm(now: now, defaultDevice: devices.standard)
@@ -365,7 +373,7 @@ public final class MicrophoneCapture: @unchecked Sendable {
             if gapFrom == nil { gapFrom = heard.last }   // else no data yet since the last opening: the gap began before it
             heardLock.unlock()
         }
-        Self.timed("closing the microphone") { close() }   // its limit is 3 s
+        Self.timed("closing the microphone") { close() }   // at most 5 s
         do {
             try open()
             failingSince = nil
@@ -376,7 +384,7 @@ public final class MicrophoneCapture: @unchecked Sendable {
             failingSince = since
             Self.log("could not open the microphone: \(error.localizedDescription)")
             if stuckInARow >= 2 { Self.stuckLock.withLock { Self.stuckForGood = true } }
-            if now - since > Self.giveUpSeconds || stuckInARow >= 2 { giveUp() }
+            if stuckInARow >= 2 { giveUp() }
             nextTry = now + min(5, max(0.1, now - since))
         }
     }
@@ -531,6 +539,7 @@ public final class MicrophoneCapture: @unchecked Sendable {
         heardLock.lock()
         defer { heardLock.unlock() }
         heard.last = Self.now
+        lastData = heard.last
         heard.any = true
         heard.patience = 2
         heard.sound = heard.sound || sound

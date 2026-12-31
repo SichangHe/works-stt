@@ -111,8 +111,14 @@ if part=='blocked':   # macOS's sound system answers nobody for 14 s, right afte
   back=t.wait('^mic: '+B,t0,60); time.sleep(3); t1=time.time()
   times=[t0]+[x for x,_ in got if t0<=x<=t1]+[t1]; gap=max(b-a for a,b in zip(times,times[1:])); sound=sum(n for x,n in got if t0<=x<=t1)
   ck('sound goes on',gap<3,f'longest pause {gap:.1f} s'); ck('clock stays right',abs(sound-(t1-t0))<2,f'{sound:.1f} s of sound in {t1-t0:.1f} s')
-  ck('new microphone opened',back is not None,back); ck('heard after it',heard(t,B,'The second microphone hears the purple elephant.','elephant'))
-  t.stop(); finish()
+  ck('new microphone opened',back is not None,back); ck('heard after it',heard(t,B,'The second microphone hears the purple elephant.',"elephant"))
+  sh('sudo','kill','-STOP',pid); t0=time.time()   # for good: the take ends by itself, with its text
+  try: t.p.wait(100)
+  except subprocess.TimeoutExpired: pass
+  finally: sh('sudo','kill','-CONT',pid)
+  took=time.time()-t0; ck('ends by itself',t.p.poll() is not None and took>50,f'{took:.0f} s')
+  if t.p.poll() is None: t.p.kill()
+  ck('keeps its text','elephant' in t.p.stdout.read().decode().lower()); finish()
 if part=='named':
   quit()
   for k in range(8):
