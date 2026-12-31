@@ -1,4 +1,4 @@
-// Trial: can a command-line program hear what the Mac plays? Prints callbacks, frames and peak over 6 s.
+// Trial: can a command-line program hear what the Mac plays? Prints callbacks, frames and peak over 4 s.
 import AVFoundation
 import CoreAudio
 import Foundation
@@ -9,6 +9,7 @@ func check(_ status: OSStatus, _ what: String) {
 }
 final class Tally: @unchecked Sendable { var callbacks = 0, frames = 0, peak: Float = 0 }
 
+setvbuf(stdout, nil, _IONBF, 0)
 let tally = Tally()
 let description = CATapDescription(monoGlobalTapButExcludeProcesses: [])
 description.name = "wstt trial"
@@ -44,7 +45,7 @@ check(
         }
     }, "create reader")
 check(AudioDeviceStart(device, proc), "start")
-Thread.sleep(forTimeInterval: 6)
+Thread.sleep(forTimeInterval: 4)
 AudioDeviceStop(device, proc)
 AudioDeviceDestroyIOProcID(device, proc!)
 AudioHardwareDestroyAggregateDevice(device)

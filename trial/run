@@ -8,19 +8,25 @@ codesign --force --sign - --identifier io.github.sichanghe.wstt /tmp/tap
 brew install --quiet blackhole-2ch switchaudio-osx >/tmp/brew.txt 2>&1 || { tail /tmp/brew.txt; exit 1; }
 sudo killall coreaudiod; sleep 3
 SwitchAudioSource -t output -s 'BlackHole 2ch'
+user="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
 try() {
     echo "== $1"
     say "The quick brown fox jumps over the lazy dog, again and again, while the program listens to it." & local voice=$!
-    perl -e 'alarm 30; exec @ARGV' /tmp/tap; echo "exit $?"
-    wait $voice
+    /tmp/tap & local tap=$!
+    sleep 8
+    if kill -0 $tap 2>/dev/null; then
+        echo "hangs in:"; sample $tap 1 2>/dev/null | grep -E '^ +[+!:| ]*[0-9]+ .*\(in ' | head -25
+        kill -9 $tap
+    fi
+    wait $tap; echo "exit $?"; kill $voice 2>/dev/null
+    log show --last 12s --style compact --predicate 'subsystem == "com.apple.TCC" and eventMessage contains "AudioCapture"' | cut -c1-420 | head -12
 }
-user="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
-rows() { sqlite3 "$user" "select service,client,client_type,auth_value from access where service in ('kTCCServiceMicrophone','kTCCServiceAudioCapture')"; }
-rows
+grant() { # client, client type (0 bundle, 1 path)
+    columns=$(sqlite3 "$user" "select group_concat(name) from pragma_table_info('access') where name not in ('service','client','client_type','csreq')")
+    sqlite3 "$user" "insert or replace into access(service,client,client_type,$columns) select 'kTCCServiceAudioCapture','$1',$2,$columns from access where service='kTCCServiceMicrophone' limit 1"
+}
 try "as it is"
-rows
-columns=$(sqlite3 "$user" "select group_concat(name) from pragma_table_info('access') where name<>'service'")
-sqlite3 "$user" "insert or replace into access(service,$columns) select 'kTCCServiceAudioCapture',$columns from access where service='kTCCServiceMicrophone'"
-killall tccd; sleep 2
-rows
+grant io.github.sichanghe.wstt 0; grant /tmp/tap 1; grant /private/tmp/tap 1; grant /bin/bash 1
+for client in $(sqlite3 "$user" "select client from access where service='kTCCServiceMicrophone' and client_type=1"); do grant "$client" 1; done
+killall tccd; sleep 1
 try "with permission"
