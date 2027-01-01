@@ -30,8 +30,10 @@ public final class Qwen3Session: @unchecked Sendable {
     private let recorded: Bool
     /// A segment ends at the first pause after this much audio.
     private let pauseMinimum: Int
-    /// The most audio heard again as one.
+    /// The most audio heard again as one. Two neighbours may take more: in real dictation 33 of 230 pairs were longer than
+    /// 20 s and none than 28 s, and the decoder takes about 30 s.
     private static let maxJoined = 20 * rate
+    private static let maxPairJoined = 28 * rate
     /// Segments are heard again only after this much new speech, so a take that ends at a pause never waits for it.
     private static let speechBeforeJoin = rate
     private static let partialGapWhileJoining = 1.0
@@ -247,6 +249,7 @@ public final class Qwen3Session: @unchecked Sendable {
         if pending.count >= Self.rate / 4, hasSound { commit(upTo: pending.count) }
         partialTask?.cancel()
         partialTask = nil
+        logWaitingJoin()
         (heard, heardText, hearings, waitingJoin, joined) = (nil, nil, 0, nil, [])
         pending = newest
         pendingStart = total - newest.count
@@ -330,6 +333,7 @@ public final class Qwen3Session: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         draining = true
+        logWaitingJoin()
         if standingBy { pending = [] }
         if pending.count >= Self.rate / 4 { commit(upTo: pending.count, final: true) }
         partialTask?.cancel()
@@ -555,8 +559,24 @@ public final class Qwen3Session: @unchecked Sendable {
     private func extendJoined(with audio: [Float], index: Int) {
         guard onJoined != nil else { return }
         joined.append((index, audio))
-        while joined.reduce(0, { $0 + $1.audio.count }) > Self.maxJoined, joined.count > 1 { joined.removeFirst() }
-        if joined.count > 1 { waitingJoin = (joined[0].index, index, joined.flatMap(\.audio)) }
+        var length = joined.reduce(0) { $0 + $1.audio.count }
+        while joined.count > 1, length > (joined.count == 2 ? Self.maxPairJoined : Self.maxJoined) {
+            if joined.count == 2 { logNotJoined(joined[0].index, index, String(format: "%.1f s together", Double(length) / Double(Self.rate))) }
+            length -= joined.removeFirst().audio.count
+        }
+        guard joined.count > 1 else { return }
+        // The newest cut of a join that did not start yet is lost unless this one hears it too.
+        if let waiting = waitingJoin, joined[0].index >= waiting.last { logNotJoined(waiting.first, waiting.last, "newer speech came first") }
+        waitingJoin = (joined[0].index, index, joined.flatMap(\.audio))
+    }
+
+    private func logWaitingJoin() {
+        if let waiting = waitingJoin { logNotJoined(waiting.first, waiting.last, "the speech ended first") }
+    }
+
+    /// Tells why a full stop at a pause stays. Numbers only, no text.
+    private func logNotJoined(_ first: Int, _ last: Int, _ reason: String) {
+        FileHandle.standardError.write(Data("segments \(first)-\(last) not joined: \(reason)\n".utf8))
     }
 
     /// Text on both sides of this segment belongs to different messages or thoughts.
@@ -564,7 +584,10 @@ public final class Qwen3Session: @unchecked Sendable {
         guard index > notJoined else { return }
         notJoined = index
         joined.removeAll { $0.index <= index }
-        if let waiting = waitingJoin, waiting.first <= index, index <= waiting.last { waitingJoin = nil }
+        if let waiting = waitingJoin, waiting.first <= index, index <= waiting.last {
+            logNotJoined(waiting.first, waiting.last, "a command or silence")
+            waitingJoin = nil
+        }
     }
 
     /// The model ends every segment with a full stop, also where the speaker only paused to think: at 17 of 18 such
@@ -581,10 +604,15 @@ public final class Qwen3Session: @unchecked Sendable {
         let wanted: @Sendable () -> Bool = { [weak self] in self?.isDraining == false }
         Task.detached(priority: .utility) { [weak self] in
             defer { self?.joinEnded() }
-            guard let text = try? await engine.value.transcribeInTurns(
-                    join.audio, language: language, wanted: wanted),
-                !text.isEmpty, wanted(), let joined = self?.goOn(with: JoinedSegments(first: join.first, last: join.last, text: text))
-            else { return }
+            let text = try? await engine.value.transcribeInTurns(join.audio, language: language, wanted: wanted)
+            guard let text, !text.isEmpty, wanted() else {
+                self?.logNotJoined(join.first, join.last, wanted() ? "heard nothing" : "the take ended")
+                return
+            }
+            guard let joined = self?.goOn(with: JoinedSegments(first: join.first, last: join.last, text: text)) else {
+                self?.logNotJoined(join.first, join.last, "the hearings do not fit together")
+                return
+            }
             onJoined(joined)
         }
     }

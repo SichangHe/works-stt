@@ -10,7 +10,7 @@ final class JoinedSegmentsTests: XCTestCase {
             try await transcribe(samples, language: language)
         }
         func transcribeInTurns(_ samples: [Float], language: String?, wanted: @Sendable () -> Bool) async throws -> String? {
-            XCTAssertLessThanOrEqual(samples.count, 20 * 16_000)
+            XCTAssertLessThanOrEqual(samples.count, 28 * 16_000)
             return wanted() ? try await transcribe(samples, language: language) : nil
         }
     }
@@ -149,6 +149,27 @@ final class JoinedSegmentsTests: XCTestCase {
         XCTAssertEqual(short.joined, [])
         let talking = try await run(2, joins: true, tail: Array(sentence[..<32_000]))
         XCTAssertEqual(talking.joined.map { [$0.first, $0.last] }, [[0, 1]])
+    }
+
+    /// Segments of these lengths in seconds, each with a pause at its end.
+    private func joins(lengths: [Int]) async throws -> [[Int]] {
+        let log = Log()
+        let engine = Task<any Qwen3Engine, Error> { Engine() }
+        let session = Qwen3Session(engine: engine, language: nil, keepAudio: false, live: true, onSegment: { _ in }, onJoined: { log.add($0) })
+        for length in lengths {
+            let sound = (0..<(length * 16_000)).map { $0 < (length - 1) * 16_000 ? 0.2 * sin(Float($0) * 0.1) : 0 }
+            for start in stride(from: 0, to: sound.count, by: 1_600) { session.append(Array(sound[start..<(start + 1_600)])) }
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        _ = try await session.finish()
+        return log.all.map { [$0.first, $0.last] }
+    }
+
+    func testTwoLongNeighboursAreJoinedUpTo28Seconds() async throws {
+        let long = try await joins(lengths: [13, 13, 9])
+        XCTAssertEqual(long.first, [0, 1])
+        let tooLong = try await joins(lengths: [15, 15, 9])
+        XCTAssertFalse(tooLong.contains([0, 1]), "\(tooLong)")
     }
 
     func testSpeechInShortPiecesCounts() async throws {

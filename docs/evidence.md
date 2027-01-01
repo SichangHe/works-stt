@@ -90,6 +90,7 @@ Growing joins (0-1, 0-2, 0-3; after v0.12.19), `scripts/e2e-join`, generated spe
 - Sent as 0-2, not as 1-2: a text that starts at segment 1 begins with a capital in the middle of a sentence.
 - A hearing that skipped a phrase is refused in wstt, because in a long join the client's check (three quarters of the words agree) no longer notices it.
 - A chain ends at a spotted word and at a silent segment; else it runs into the next message and the client refuses all of it.
-- Left: neighbours over 20 s together, a shared segment of one word, and rarely one copy lost of a phrase said 3 times or more at a cut.
+- Neighbours over 20 s together were never joined up to v0.12.20: 33 of 230 pairs in an afternoon of real dictation (M3, 2027-01-01; 4 over 24 s, longest 27.9 s). Now two neighbours may take 28 s. `serve.log` says `segments A-B not joined: REASON` for each cut that stays.
+- Left: neighbours over 28 s together, a shared segment of one word, and rarely one copy lost of a phrase said 3 times or more at a cut.
 
 `--model 0.6b` takes 0.35 to 0.6 of the time, with 4.07% instead of 3.33% word errors on read speech; not used.
