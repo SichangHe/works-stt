@@ -266,7 +266,7 @@ public final class MicrophoneCapture: @unchecked Sendable {
         let now = Self.now
         if gapFrom == nil, now - heard.last > heard.patience { gapFrom = heard.last }
         guard let from = gapFrom, let silence = Self.silence(seconds: now - from) else { return }
-        _ = buffers.yield(silence)
+        guard buffers.yield(silence) != .terminated else { return }   // stopped, but `queue` is still blocked
         gapFrom = now
         if now - lastData > Self.waitReportSeconds, now - lastWaitReport > Self.waitReportSeconds {
             lastWaitReport = now
