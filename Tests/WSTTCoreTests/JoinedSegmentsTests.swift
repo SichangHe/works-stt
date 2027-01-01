@@ -5,14 +5,23 @@ import XCTest
 final class JoinedSegmentsTests: XCTestCase {
     /// Says one word for each second it was given.
     private struct Engine: Qwen3Engine {
+        var heard: HeardLengths?
         func transcribe(_ samples: [Float], language: String?) async throws -> String { Array(repeating: "s", count: samples.count / 16_000).joined(separator: " ") }
         func transcribe(_ samples: [Float], language: String?, unlessStaleAt deadline: Date?) async throws -> String? {
             try await transcribe(samples, language: language)
         }
         func transcribeInTurns(_ samples: [Float], language: String?, wanted: @Sendable () -> Bool) async throws -> String? {
             XCTAssertLessThanOrEqual(samples.count, 28 * 16_000)
+            heard?.add(samples.count)
             return wanted() ? try await transcribe(samples, language: language) : nil
         }
+    }
+
+    private final class HeardLengths: @unchecked Sendable {
+        private let lock = NSLock()
+        private var most = 0
+        func add(_ length: Int) { lock.lock(); most = max(most, length); lock.unlock() }
+        var longest: Int { lock.lock(); defer { lock.unlock() }; return most }
     }
 
     private final class Log: @unchecked Sendable {
@@ -152,9 +161,9 @@ final class JoinedSegmentsTests: XCTestCase {
     }
 
     /// Segments of these lengths in seconds, each with a pause at its end.
-    private func joins(lengths: [Int]) async throws -> [[Int]] {
+    private func joins(lengths: [Int], heard: HeardLengths? = nil) async throws -> [[Int]] {
         let log = Log()
-        let engine = Task<any Qwen3Engine, Error> { Engine() }
+        let engine = Task<any Qwen3Engine, Error> { Engine(heard: heard) }
         let session = Qwen3Session(engine: engine, language: nil, keepAudio: false, live: true, onSegment: { _ in }, onJoined: { log.add($0) })
         for length in lengths {
             let sound = (0..<(length * 16_000)).map { $0 < (length - 1) * 16_000 ? 0.2 * sin(Float($0) * 0.1) : 0 }
@@ -170,6 +179,10 @@ final class JoinedSegmentsTests: XCTestCase {
         XCTAssertEqual(long.first, [0, 1])
         let tooLong = try await joins(lengths: [15, 15, 9])
         XCTAssertFalse(tooLong.contains([0, 1]), "\(tooLong)")
+        let three = HeardLengths()
+        _ = try await joins(lengths: [9, 9, 9, 9], heard: three)
+        XCTAssertGreaterThan(three.longest, 17 * 16_000)
+        XCTAssertLessThanOrEqual(three.longest, 20 * 16_000, "three segments are heard as one only up to 20 s")
     }
 
     func testSpeechInShortPiecesCounts() async throws {
